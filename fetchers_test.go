@@ -264,15 +264,12 @@ func TestRouterRelayAppliesTheFetchRules(t *testing.T) {
 	require.ErrorIs(t, err, ErrConfiguration)
 }
 
-// builtDocument returns a document that answers nonce, which the verifier
+// buildDocument returns a document that answers nonce, which the verifier
 // rejects only at a step after it has checked the nonce.
-func builtDocument(t *testing.T, nonce []byte) []byte {
-	t.Helper()
-	doc, err := document.Build(document.BuildInput{Nonce: nonce, CollateralFormat: collateral.FormatV3}, func([64]byte) (string, []byte, error) {
+func buildDocument(nonce []byte) ([]byte, error) {
+	return document.Build(document.BuildInput{Nonce: nonce, CollateralFormat: collateral.FormatV3}, func([64]byte) (string, []byte, error) {
 		return document.SEVSNPReportV1Format, []byte("quote"), nil
 	})
-	require.NoError(t, err)
-	return doc
 }
 
 // Candidates from a router relay go through discovery as Tinfoil's do: a
@@ -284,10 +281,21 @@ func TestRouterClientDiscoversThroughARouterRelay(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
+		// The handler runs on the server's goroutine, so it reports a failure
+		// as a status, which the assertions below catch, rather than with
+		// require.
 		nonce, err := hex.DecodeString(r.URL.Query().Get("nonce"))
-		require.NoError(t, err)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		doc, err := buildDocument(nonce)
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Tinfoil-Router-Host", "a.example")
-		_, _ = w.Write(builtDocument(t, nonce))
+		_, _ = w.Write(doc)
 	})
 	refuseFetchesExcept(t, server.URL)
 	fetcher := &recordingFetcher{result: func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("unreachable") }}
