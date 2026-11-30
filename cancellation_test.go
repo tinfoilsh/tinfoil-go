@@ -44,8 +44,8 @@ var fetchHelpers = map[string]struct {
 		_, err := AttestationRelay{URL: "https://relay.example"}.FetchAttestation(ctx, "enclave.example", make([]byte, document.NonceSize))
 		return err
 	}, 30 * time.Second},
-	"RouterRelay": {func(ctx context.Context) error {
-		_, _, err := RouterRelay{URL: "https://relay.example"}.FetchRouter(ctx, make([]byte, document.NonceSize), nil)
+	"RouterAttestationRelay": {func(ctx context.Context) error {
+		_, _, err := RouterAttestationRelay{URL: "https://relay.example"}.FetchRouterAttestation(ctx, make([]byte, document.NonceSize), nil)
 		return err
 	}, 30 * time.Second},
 	"FetchCatalog": {func(ctx context.Context) error {
@@ -185,7 +185,7 @@ func TestTheVerificationTimeoutIsANetworkError(t *testing.T) {
 				var routerErr error
 				_, err = NewRouterHTTPClient(context.Background(), &RouterOptions{
 					FetchAttestation: fetcher,
-					FetchRouter: RouterFetcherFunc(func(ctx context.Context, _ []byte, _ []string) (string, []byte, error) {
+					FetchRouterAttestation: RouterAttestationFetcherFunc(func(ctx context.Context, _ []byte, _ []string) (string, []byte, error) {
 						<-ctx.Done()
 						routerErr = ctx.Err()
 						return "", nil, routerErr
@@ -207,7 +207,7 @@ func TestARouterRelayTimeoutFallsBack(t *testing.T) {
 				hosts = append(hosts, host)
 				return nil, errors.New("unreachable")
 			}),
-			FetchRouter: RouterRelay{URL: "https://relay.example"},
+			FetchRouterAttestation: RouterAttestationRelay{URL: "https://relay.example"},
 		})
 		require.ErrorIs(t, err, ErrNetwork)
 		require.Equal(t, []string{"inference.tinfoil.sh", "inference.tinfoil.sh"}, hosts, "the relay's timeout is a failed fetch, which falls back")

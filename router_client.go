@@ -49,17 +49,18 @@ type RouterOptions struct {
 	// fallback and of the chosen router whenever it is verified again, for
 	// example through an AttestationRelay on the application's own origin;
 	// nil fetches them directly from the router. The documents of the
-	// candidates that discovery tries come from FetchRouter instead. Every
-	// document is verified as a fetched one is.
+	// candidates that discovery tries come from FetchRouterAttestation
+	// instead. Every document is verified as a fetched one is.
 	FetchAttestation AttestationFetcher
-	// FetchRouter, when set, obtains each candidate router together with its
-	// attestation document, for example through a RouterRelay on the
-	// application's own origin; nil fetches them from
+	// FetchRouterAttestation, when set, obtains each candidate router
+	// together with its attestation document, for example through a
+	// RouterAttestationRelay on the application's own origin; nil fetches
+	// them from
 	// https://atc.tinfoil.sh/router-attestation. Discovery runs on its
 	// candidates as on Tinfoil's: it verifies each one, excludes the ones
 	// that fail from the next fetch, and falls back to inference.tinfoil.sh.
-	// See RouterFetcher for what the router source is trusted with.
-	FetchRouter RouterFetcher
+	// See RouterAttestationFetcher for what the router source is trusted with.
+	FetchRouterAttestation RouterAttestationFetcher
 }
 
 // RouterHTTPClient is an *http.Client whose requests reach only the attested
@@ -72,8 +73,8 @@ type RouterHTTPClient struct {
 // NewRouterHTTPClient returns a client for the first candidate router that
 // passes verification, and otherwise for inference.tinfoil.sh, verified
 // before it returns. Candidates come from Tinfoil's router endpoint, or from
-// opts.FetchRouter, each together with its attestation document for a fresh
-// nonce; a candidate that fails verification is excluded from the next
+// opts.FetchRouterAttestation, each together with its attestation document
+// for a fresh nonce; a candidate that fails verification is excluded from the next
 // fetch. A fetch that fails ends discovery with the fallback, as do 30
 // seconds of discovery. When ctx ends, it returns ctx.Err() rather than fall
 // back. It checks opts before any network I/O and discovers again each time
@@ -91,7 +92,7 @@ func NewRouterHTTPClient(ctx context.Context, opts *RouterOptions) (*RouterHTTPC
 	if err != nil {
 		return nil, err
 	}
-	fetchRouter, err := routerFetchFunc(opts.FetchRouter)
+	fetchRouter, err := routerAttestationFetchFunc(opts.FetchRouterAttestation)
 	if err != nil {
 		return nil, err
 	}

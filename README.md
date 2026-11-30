@@ -131,9 +131,9 @@ By default, a client fetches attestation documents directly from enclaves, and t
 ```go
 const origin = "https://app.example/tinfoil"
 client, err := tinfoil.NewRouterHTTPClient(ctx, &tinfoil.RouterOptions{
-    Transport:        tinfoil.EHBP{ProxyURL: origin},
-    FetchAttestation: tinfoil.AttestationRelay{URL: origin},
-    FetchRouter:      tinfoil.RouterRelay{URL: origin},
+    Transport:              tinfoil.EHBP{ProxyURL: origin},
+    FetchAttestation:       tinfoil.AttestationRelay{URL: origin},
+    FetchRouterAttestation: tinfoil.RouterAttestationRelay{URL: origin},
 })
 ```
 
@@ -143,7 +143,7 @@ client, err := tinfoil.NewRouterHTTPClient(ctx, &tinfoil.RouterOptions{
 | `GET {URL}/router-attestation?nonce={hex}[&exclude={hosts}]` | `GET https://atc.tinfoil.sh/router-attestation` with the same query, returning the status, the body and the `Tinfoil-Router-Host` header unchanged |
 | Any other request under `{URL}`, such as `{URL}/v1/chat/completions` | The enclave that its `X-Tinfoil-Enclave-Url` header names, at the path that follows `{URL}` |
 
-Each option also works alone, and `EnclaveOptions` takes `FetchAttestation` too. For anything else, such as your own transport, pass an `AttestationFetcherFunc` or a `RouterFetcherFunc`. The client verifies every document as it verifies one that it fetched itself, so the relays can make verification fail but can't make an enclave pass. A router that fails verification is excluded from the next router fetch, and a router fetch that fails ends discovery with the fallback, `inference.tinfoil.sh`. Two things remain trusted: the router source, because an attestation document doesn't name the host that serves it, so with EHBP a host that the source pairs with another router's document receives the request headers, including the API key, although not the bodies; and your server, which sees those headers anyway. Forward attestation requests only to enclave hosts that you expect, so that the relay isn't an open proxy.
+Each option also works alone, and `EnclaveOptions` takes `FetchAttestation` too. For anything else, such as your own transport, pass an `AttestationFetcherFunc` or a `RouterAttestationFetcherFunc`. The client verifies every document as it verifies one that it fetched itself, so the relays can make verification fail but can't make an enclave pass. A router that fails verification is excluded from the next router fetch, and a router fetch that fails ends discovery with the fallback, `inference.tinfoil.sh`. Two things remain trusted: the router source, because an attestation document doesn't name the host that serves it, so with EHBP a host that the source pairs with another router's document receives the request headers, including the API key, although not the bodies; and your server, which sees those headers anyway. Forward attestation requests only to enclave hosts that you expect, so that the relay isn't an open proxy.
 
 ## Development
 

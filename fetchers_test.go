@@ -91,19 +91,19 @@ func TestFetcherOptionsAreCheckedBeforeNetworkIO(t *testing.T) {
 	cancel()
 	invalid := map[string]struct {
 		attestation AttestationFetcher
-		router      RouterFetcher
+		router      RouterAttestationFetcher
 	}{
-		"empty URL":                 {AttestationRelay{}, RouterRelay{}},
-		"plaintext remote URL":      {AttestationRelay{URL: "http://app.example/tinfoil"}, RouterRelay{URL: "http://app.example/tinfoil"}},
-		"relative URL":              {AttestationRelay{URL: "/tinfoil"}, RouterRelay{URL: "/tinfoil"}},
-		"other scheme":              {AttestationRelay{URL: "ftp://app.example"}, RouterRelay{URL: "ftp://app.example"}},
-		"user information":          {AttestationRelay{URL: "https://user:pass@app.example"}, RouterRelay{URL: "https://user:pass@app.example"}},
-		"empty query":               {AttestationRelay{URL: "https://app.example/?"}, RouterRelay{URL: "https://app.example/?"}},
-		"query":                     {AttestationRelay{URL: "https://app.example/?a=1"}, RouterRelay{URL: "https://app.example/?a=1"}},
-		"empty fragment":            {AttestationRelay{URL: "https://app.example/#"}, RouterRelay{URL: "https://app.example/#"}},
-		"pointer to an invalid URL": {&AttestationRelay{URL: "http://app.example"}, &RouterRelay{URL: "http://app.example"}},
-		"nil pointer":               {(*AttestationRelay)(nil), (*RouterRelay)(nil)},
-		"nil function":              {AttestationFetcherFunc(nil), RouterFetcherFunc(nil)},
+		"empty URL":                 {AttestationRelay{}, RouterAttestationRelay{}},
+		"plaintext remote URL":      {AttestationRelay{URL: "http://app.example/tinfoil"}, RouterAttestationRelay{URL: "http://app.example/tinfoil"}},
+		"relative URL":              {AttestationRelay{URL: "/tinfoil"}, RouterAttestationRelay{URL: "/tinfoil"}},
+		"other scheme":              {AttestationRelay{URL: "ftp://app.example"}, RouterAttestationRelay{URL: "ftp://app.example"}},
+		"user information":          {AttestationRelay{URL: "https://user:pass@app.example"}, RouterAttestationRelay{URL: "https://user:pass@app.example"}},
+		"empty query":               {AttestationRelay{URL: "https://app.example/?"}, RouterAttestationRelay{URL: "https://app.example/?"}},
+		"query":                     {AttestationRelay{URL: "https://app.example/?a=1"}, RouterAttestationRelay{URL: "https://app.example/?a=1"}},
+		"empty fragment":            {AttestationRelay{URL: "https://app.example/#"}, RouterAttestationRelay{URL: "https://app.example/#"}},
+		"pointer to an invalid URL": {&AttestationRelay{URL: "http://app.example"}, &RouterAttestationRelay{URL: "http://app.example"}},
+		"nil pointer":               {(*AttestationRelay)(nil), (*RouterAttestationRelay)(nil)},
+		"nil function":              {AttestationFetcherFunc(nil), RouterAttestationFetcherFunc(nil)},
 	}
 	for name, tc := range invalid {
 		t.Run(name, func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestFetcherOptionsAreCheckedBeforeNetworkIO(t *testing.T) {
 			r, err := NewRouterHTTPClient(ctx, &RouterOptions{FetchAttestation: tc.attestation})
 			require.Nil(t, r)
 			require.ErrorIs(t, err, ErrConfiguration)
-			r, err = NewRouterHTTPClient(ctx, &RouterOptions{FetchRouter: tc.router})
+			r, err = NewRouterHTTPClient(ctx, &RouterOptions{FetchRouterAttestation: tc.router})
 			require.Nil(t, r)
 			require.ErrorIs(t, err, ErrConfiguration)
 		})
@@ -123,7 +123,7 @@ func TestFetcherOptionsAreCheckedBeforeNetworkIO(t *testing.T) {
 	for _, url := range []string{"https://app.example", "https://app.example/tinfoil/", "http://localhost:8080/tinfoil", "http://127.0.0.1:8080", "http://[::1]:8080"} {
 		_, err := unverifiedEnclaveHTTPClient("enclave.example", RepoPin{Repo: "org/repo"}, &EnclaveOptions{FetchAttestation: AttestationRelay{URL: url}})
 		require.NoError(t, err, url)
-		_, err = NewRouterHTTPClient(ctx, &RouterOptions{FetchAttestation: &AttestationRelay{URL: url}, FetchRouter: RouterRelay{URL: url}})
+		_, err = NewRouterHTTPClient(ctx, &RouterOptions{FetchAttestation: &AttestationRelay{URL: url}, FetchRouterAttestation: RouterAttestationRelay{URL: url}})
 		require.ErrorIs(t, err, context.Canceled, "%s passes the checks and reaches discovery", url)
 	}
 }
@@ -184,7 +184,7 @@ func TestAttestationRelayAppliesTheFetchRules(t *testing.T) {
 	require.ErrorIs(t, err, ErrConfiguration)
 }
 
-// routerRelayServer is a router relay that answers each request with the
+// routerRelayServer is a router attestation relay that answers each request with the
 // result of respond, and records each request.
 type routerRelayServer struct {
 	*httptest.Server
@@ -214,7 +214,7 @@ func TestRouterRelayRequest(t *testing.T) {
 	nonce[0] = 0xAB
 	for mount, path := range map[string]string{"": "/router-attestation", "/": "/router-attestation", "/tinfoil": "/tinfoil/router-attestation", "/tinfoil/": "/tinfoil/router-attestation"} {
 		server.requests = nil
-		host, doc, err := RouterRelay{URL: server.URL + mount}.FetchRouter(t.Context(), nonce, nil)
+		host, doc, err := RouterAttestationRelay{URL: server.URL + mount}.FetchRouterAttestation(t.Context(), nonce, nil)
 		require.NoError(t, err)
 		require.Equal(t, "router.example:8443", host)
 		require.Equal(t, "document", string(doc))
@@ -227,7 +227,7 @@ func TestRouterRelayRequest(t *testing.T) {
 		require.Empty(t, r.Header.Get("Authorization"))
 	}
 	server.requests = nil
-	_, _, err := RouterRelay{URL: server.URL}.FetchRouter(t.Context(), nonce, []string{"a.example", "b.example:8443"})
+	_, _, err := RouterAttestationRelay{URL: server.URL}.FetchRouterAttestation(t.Context(), nonce, []string{"a.example", "b.example:8443"})
 	require.NoError(t, err)
 	require.Equal(t, "nonce="+hex.EncodeToString(nonce)+"&exclude=a.example,b.example%3A8443", server.requests[0].URL.RawQuery)
 }
@@ -254,13 +254,13 @@ func TestRouterRelayAppliesTheFetchRules(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := newRouterRelayServer(t, respond)
-			_, _, err := RouterRelay{URL: server.URL}.FetchRouter(t.Context(), nonce, nil)
+			_, _, err := RouterAttestationRelay{URL: server.URL}.FetchRouterAttestation(t.Context(), nonce, nil)
 			require.ErrorIs(t, err, ErrNetwork)
 		})
 	}
-	// A RouterRelay that a caller embeds in its own type isn't checked at
+	// A RouterAttestationRelay that a caller embeds in its own type isn't checked at
 	// construction, so the relay checks its URL itself.
-	_, _, err := RouterRelay{URL: "http://app.example"}.FetchRouter(t.Context(), nonce, nil)
+	_, _, err := RouterAttestationRelay{URL: "http://app.example"}.FetchRouterAttestation(t.Context(), nonce, nil)
 	require.ErrorIs(t, err, ErrConfiguration)
 }
 
@@ -272,7 +272,7 @@ func buildDocument(nonce []byte) ([]byte, error) {
 	})
 }
 
-// Candidates from a router relay go through discovery as Tinfoil's do: a
+// Candidates from a router attestation relay go through discovery as Tinfoil's do: a
 // rejected one is excluded from the next fetch, and a failed fetch falls back
 // to inference.tinfoil.sh, whose document comes through FetchAttestation.
 func TestRouterClientDiscoversThroughARouterRelay(t *testing.T) {
@@ -301,9 +301,9 @@ func TestRouterClientDiscoversThroughARouterRelay(t *testing.T) {
 	fetcher := &recordingFetcher{result: func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("unreachable") }}
 	var attempts []string
 	_, err := NewRouterHTTPClient(t.Context(), &RouterOptions{
-		FetchAttestation:      fetcher,
-		FetchRouter:           RouterRelay{URL: server.URL},
-		OnVerificationAttempt: func(host string, _ *verify.VerificationReport, _ error) { attempts = append(attempts, host) },
+		FetchAttestation:       fetcher,
+		FetchRouterAttestation: RouterAttestationRelay{URL: server.URL},
+		OnVerificationAttempt:  func(host string, _ *verify.VerificationReport, _ error) { attempts = append(attempts, host) },
 	})
 	require.ErrorIs(t, err, ErrNetwork, "the fallback can't be verified")
 	require.Len(t, server.requests, 2)
@@ -328,9 +328,9 @@ func TestRouterClientWithAProxyAndBothRelays(t *testing.T) {
 	refuseFetchesExcept(t, server.URL)
 	origin := server.URL + "/tinfoil"
 	_, err := NewRouterHTTPClient(t.Context(), &RouterOptions{
-		Transport:        EHBP{ProxyURL: origin},
-		FetchAttestation: AttestationRelay{URL: origin},
-		FetchRouter:      RouterRelay{URL: origin},
+		Transport:              EHBP{ProxyURL: origin},
+		FetchAttestation:       AttestationRelay{URL: origin},
+		FetchRouterAttestation: RouterAttestationRelay{URL: origin},
 	})
 	require.ErrorIs(t, err, ErrNetwork)
 	require.Equal(t, []string{
@@ -340,7 +340,7 @@ func TestRouterClientWithAProxyAndBothRelays(t *testing.T) {
 	}, paths, "discovery, then the fallback with its retry")
 }
 
-// A caller's FetchRouter error is a failed fetch: discovery falls back
+// A caller's FetchRouterAttestation error is a failed fetch: discovery falls back
 // without contacting Tinfoil's endpoint.
 func TestAFetchRouterErrorFallsBack(t *testing.T) {
 	refuseDirectFetches(t)
@@ -349,7 +349,7 @@ func TestAFetchRouterErrorFallsBack(t *testing.T) {
 	fetcher := &recordingFetcher{result: func(context.Context, string, []byte) ([]byte, error) { return nil, errors.New("unreachable") }}
 	_, err := NewRouterHTTPClient(t.Context(), &RouterOptions{
 		FetchAttestation: fetcher,
-		FetchRouter: RouterFetcherFunc(func(context.Context, []byte, []string) (string, []byte, error) {
+		FetchRouterAttestation: RouterAttestationFetcherFunc(func(context.Context, []byte, []string) (string, []byte, error) {
 			calls++
 			return "", nil, fetchErr(ErrConfiguration, errors.New("relay misconfigured"))
 		}),
@@ -383,7 +383,7 @@ func TestAttestationFetcherServesEveryVerification(t *testing.T) {
 		fetcher.calls = nil
 		_, err = NewRouterHTTPClient(context.Background(), &RouterOptions{
 			FetchAttestation: fetcher,
-			FetchRouter: RouterFetcherFunc(func(_ context.Context, nonce []byte, exclude []string) (string, []byte, error) {
+			FetchRouterAttestation: RouterAttestationFetcherFunc(func(_ context.Context, nonce []byte, exclude []string) (string, []byte, error) {
 				if len(exclude) == 2 {
 					return "", nil, errors.New("no router left")
 				}
@@ -391,7 +391,7 @@ func TestAttestationFetcherServesEveryVerification(t *testing.T) {
 			}),
 		})
 		require.ErrorIs(t, err, ErrAttestation)
-		require.Equal(t, []string{"inference.tinfoil.sh", "inference.tinfoil.sh"}, fetcher.hosts(), "only the fallback; candidates' documents come from FetchRouter")
+		require.Equal(t, []string{"inference.tinfoil.sh", "inference.tinfoil.sh"}, fetcher.hosts(), "only the fallback; candidates' documents come from FetchRouterAttestation")
 	})
 }
 
@@ -465,7 +465,7 @@ func TestCancellationPassesThroughAFetcher(t *testing.T) {
 		go func() {
 			_, err := NewRouterHTTPClient(ctx, &RouterOptions{
 				FetchAttestation: fetcher,
-				FetchRouter: RouterFetcherFunc(func(ctx context.Context, _ []byte, _ []string) (string, []byte, error) {
+				FetchRouterAttestation: RouterAttestationFetcherFunc(func(ctx context.Context, _ []byte, _ []string) (string, []byte, error) {
 					<-ctx.Done()
 					return "", nil, ctx.Err()
 				}),
@@ -523,8 +523,8 @@ func TestLiveRouterClientWithFetchers(t *testing.T) {
 	direct := &recordingFetcher{result: fetch.Document}
 	c, err := NewRouterHTTPClient(t.Context(), &RouterOptions{
 		FetchAttestation: direct,
-		FetchRouter: RouterFetcherFunc(func(ctx context.Context, nonce []byte, exclude []string) (string, []byte, error) {
-			host, doc, err := RouterRelay{URL: "https://atc.tinfoil.sh"}.FetchRouter(ctx, nonce, exclude)
+		FetchRouterAttestation: RouterAttestationFetcherFunc(func(ctx context.Context, nonce []byte, exclude []string) (string, []byte, error) {
+			host, doc, err := RouterAttestationRelay{URL: "https://atc.tinfoil.sh"}.FetchRouterAttestation(ctx, nonce, exclude)
 			proposed = append(proposed, host)
 			return host, doc, err
 		}),
@@ -543,12 +543,12 @@ func TestLiveRouterClientWithFetchers(t *testing.T) {
 // connects to.
 func TestLiveAnotherEnclavesDocumentFailsAtChannelBinding(t *testing.T) {
 	testutil.RequireLive(t)
-	relay := RouterRelay{URL: "https://atc.tinfoil.sh"}
+	relay := RouterAttestationRelay{URL: "https://atc.tinfoil.sh"}
 	nonce, err := document.RandomNonce()
 	require.NoError(t, err)
-	first, _, err := relay.FetchRouter(t.Context(), nonce, nil)
+	first, _, err := relay.FetchRouterAttestation(t.Context(), nonce, nil)
 	require.NoError(t, err)
-	second, _, err := relay.FetchRouter(t.Context(), nonce, []string{first})
+	second, _, err := relay.FetchRouterAttestation(t.Context(), nonce, []string{first})
 	if err != nil {
 		t.Skip("needs two routers")
 	}
