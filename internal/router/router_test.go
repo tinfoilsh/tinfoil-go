@@ -475,8 +475,10 @@ func TestLiveDiscoverRouter(t *testing.T) {
 	testutil.RequireLive(t)
 	client, err := Discover(t.Context(), Options{NewTransport: newTLS})
 	require.NoError(t, err)
-	assert.NotEqual(t, FallbackHost, client.Enclave().Host(), "a router is discovered")
-	assert.NotNil(t, client.CurrentVerification(), "discovery verified it")
+	// ATC may propose inference.tinfoil.sh as a candidate, since it serves
+	// as a router too, so the host doesn't show which path was taken. The
+	// verification does: discovery returns the fallback unverified.
+	require.NotNil(t, client.CurrentVerification(), "discovery chose and verified a candidate rather than falling back")
 	_, err = client.Reverify(t.Context())
 	assert.NoError(t, err)
 }
