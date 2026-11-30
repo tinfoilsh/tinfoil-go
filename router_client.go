@@ -24,9 +24,10 @@ type RouterOptions struct {
 	// verification that passes Policy, before the client uses the router's
 	// keys: for each router tried during discovery, and whenever the client
 	// verifies again. Return an error to reject the router. Discovery then
-	// moves on to the next router; otherwise verification fails with an
-	// ErrAttestation error that wraps the error and isn't retried. Requests
-	// wait while it runs, so keep it fast; it may be called concurrently.
+	// excludes it and obtains another candidate; otherwise verification
+	// fails with an ErrAttestation error that wraps the error and isn't
+	// retried. Requests wait while it runs, so keep it fast; it may be
+	// called concurrently.
 	VerificationCheck func(v *verify.VerifiedFacts) error
 	// OnVerificationAttempt, when set, is called once for every attempt to
 	// verify a router, after the attempt's outcome is decided, as
@@ -45,18 +46,20 @@ type RouterOptions struct {
 	// Use an opaque random value, not a raw user ID or API key.
 	UserCacheSecret string
 	// FetchAttestation, when set, obtains the attestation documents of the
-	// routers that discovery tries, of the fallback and of the chosen router
-	// whenever it is verified again, for example through an AttestationRelay
-	// on the application's own origin; nil fetches them directly from each
-	// router. Every document is verified as a fetched one is.
+	// fallback and of the chosen router whenever it is verified again, for
+	// example through an AttestationRelay on the application's own origin;
+	// nil fetches them directly from the router. The documents of the
+	// candidates that discovery tries come from FetchRouter instead. Every
+	// document is verified as a fetched one is.
 	FetchAttestation AttestationFetcher
-	// FetchRouterList, when set, obtains the list of candidate routers, for
-	// example through a RouterListRelay on the application's own origin; nil
-	// fetches Tinfoil's list. Discovery runs on the list as on Tinfoil's: it
-	// verifies each router that it tries and falls back to
-	// inference.tinfoil.sh. See RouterListFetcher for what the list source is
-	// trusted with.
-	FetchRouterList RouterListFetcher
+	// FetchRouter, when set, obtains each candidate router together with its
+	// attestation document, for example through a RouterRelay on the
+	// application's own origin; nil fetches them from
+	// https://atc.tinfoil.sh/router-attestation. Discovery runs on its
+	// candidates as on Tinfoil's: it verifies each one, excludes the ones
+	// that fail from the next fetch, and falls back to inference.tinfoil.sh.
+	// See RouterFetcher for what the router source is trusted with.
+	FetchRouter RouterFetcher
 }
 
 // RouterHTTPClient is an *http.Client whose requests reach only the attested
@@ -66,13 +69,16 @@ type RouterHTTPClient struct {
 	attestedClient
 }
 
-// NewRouterHTTPClient returns a client for the first router that passes
-// verification from Tinfoil's router list, or from the list that
-// opts.FetchRouterList obtains, and otherwise for inference.tinfoil.sh,
-// verified before it returns. It checks opts before any network I/O, tries
-// routers for at most 30 seconds before falling back, and discovers again
-// each time it is called. The client verifies its router
-// again by itself when the verification expires or is rejected.
+// NewRouterHTTPClient returns a client for the first candidate router that
+// passes verification, and otherwise for inference.tinfoil.sh, verified
+// before it returns. Candidates come from Tinfoil's router endpoint, or from
+// opts.FetchRouter, each together with its attestation document for a fresh
+// nonce; a candidate that fails verification is excluded from the next
+// fetch. A fetch that fails ends discovery with the fallback, as do 30
+// seconds of discovery. When ctx ends, it returns ctx.Err() rather than fall
+// back. It checks opts before any network I/O and discovers again each time
+// that it is called. The client verifies its router again by itself, without
+// discovery, when the verification expires or is rejected.
 func NewRouterHTTPClient(ctx context.Context, opts *RouterOptions) (*RouterHTTPClient, error) {
 	if opts == nil {
 		opts = &RouterOptions{}
@@ -85,7 +91,7 @@ func NewRouterHTTPClient(ctx context.Context, opts *RouterOptions) (*RouterHTTPC
 	if err != nil {
 		return nil, err
 	}
-	listRouters, err := routerListFunc(opts.FetchRouterList)
+	fetchRouter, err := routerFetchFunc(opts.FetchRouter)
 	if err != nil {
 		return nil, err
 	}
@@ -100,7 +106,7 @@ func NewRouterHTTPClient(ctx context.Context, opts *RouterOptions) (*RouterHTTPC
 		NewTransport: func(e *enclave.Enclave) *transport.Transport {
 			return keyedTransport(tr, e)
 		},
-		List:             listRouters,
+		Fetch:            fetchRouter,
 		FetchAttestation: fetchAttestation,
 	})
 	if err != nil {

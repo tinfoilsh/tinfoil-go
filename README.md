@@ -126,24 +126,24 @@ The wrapper sits above the attested transport, so the field is added before the 
 
 ## Reaching Only Your Own Origin
 
-By default, a client fetches attestation documents directly from enclaves, and the router client fetches its candidate routers from `https://atc.tinfoil.sh/routers`. To have a client reach only your own origin, for example under a strict content security policy in a browser, or so that enclaves never see your users' IP addresses, serve three endpoints under one URL and point the client at them:
+By default, a client fetches attestation documents directly from enclaves, and the router client fetches each candidate router, together with that router's attestation document, from `https://atc.tinfoil.sh/router-attestation`. To have a client reach only your own origin, for example under a strict content security policy in a browser, or so that enclaves never see your users' IP addresses, serve three endpoints under one URL and point the client at them:
 
 ```go
 const origin = "https://app.example/tinfoil"
 client, err := tinfoil.NewRouterHTTPClient(ctx, &tinfoil.RouterOptions{
     Transport:        tinfoil.EHBP{ProxyURL: origin},
     FetchAttestation: tinfoil.AttestationRelay{URL: origin},
-    FetchRouterList:  tinfoil.RouterListRelay{URL: origin},
+    FetchRouter:      tinfoil.RouterRelay{URL: origin},
 })
 ```
 
 | The client sends | Your server forwards it to |
 |---|---|
 | `GET {URL}/.well-known/tinfoil-attestation?nonce={hex}&enclave={host}` | `GET https://{host}/.well-known/tinfoil-attestation?nonce={hex}`, returning the body unchanged |
-| `GET {URL}/routers` | `GET https://atc.tinfoil.sh/routers`, returning the body unchanged |
+| `GET {URL}/router-attestation?nonce={hex}[&exclude={hosts}]` | `GET https://atc.tinfoil.sh/router-attestation` with the same query, returning the status, the body and the `Tinfoil-Router-Host` header unchanged |
 | Any other request under `{URL}`, such as `{URL}/v1/chat/completions` | The enclave that its `X-Tinfoil-Enclave-Url` header names, at the path that follows `{URL}` |
 
-Each option also works alone, and `EnclaveOptions` takes `FetchAttestation` too. For anything else, such as your own transport, pass an `AttestationFetcherFunc` or a `RouterListFetcherFunc`. The client verifies every document as it verifies one that it fetched itself, so the relays can make verification fail but can't make an enclave pass. Two things remain trusted: the router list, because an attestation document doesn't name the host that serves it, so with EHBP a host that the list names receives the request headers, including the API key, although not the bodies; and your server, which sees those headers anyway. Forward attestation requests only to enclave hosts that you expect, so that the relay isn't an open proxy.
+Each option also works alone, and `EnclaveOptions` takes `FetchAttestation` too. For anything else, such as your own transport, pass an `AttestationFetcherFunc` or a `RouterFetcherFunc`. The client verifies every document as it verifies one that it fetched itself, so the relays can make verification fail but can't make an enclave pass. A router that fails verification is excluded from the next router fetch, and a router fetch that fails ends discovery with the fallback, `inference.tinfoil.sh`. Two things remain trusted: the router source, because an attestation document doesn't name the host that serves it, so with EHBP a host that the source pairs with another router's document receives the request headers, including the API key, although not the bodies; and your server, which sees those headers anyway. Forward attestation requests only to enclave hosts that you expect, so that the relay isn't an open proxy.
 
 ## Development
 

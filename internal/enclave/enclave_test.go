@@ -2,6 +2,7 @@ package enclave
 
 import (
 	"context"
+	"errors"
 	"os"
 	"testing"
 	"time"
@@ -50,6 +51,39 @@ func TestConfigRegistryIDRequiresRegistryEvidence(t *testing.T) {
 		_, err = enclave.Verifier().VerifyV3(raw, nonce, verify.Pin{})
 		require.ErrorContains(t, err, "configured trust requires "+collateral.FormatV3)
 	}
+}
+
+// VerifyDocument verifies the document that it is given, against the nonce
+// that it is given, once, and fetches nothing.
+func TestVerifyDocument(t *testing.T) {
+	e, err := New(Config{Host: "enclave.example", Pin: verify.Pin{Repo: "org/repo"}, FetchAttestation: func(context.Context, string, []byte) ([]byte, error) {
+		t.Error("VerifyDocument fetches nothing")
+		return nil, errors.New("unexpected fetch")
+	}})
+	require.NoError(t, err)
+	nonce := make([]byte, document.NonceSize)
+	nonce[0] = 1
+	other := make([]byte, document.NonceSize)
+	raw, err := document.Build(document.BuildInput{Nonce: nonce, CollateralFormat: collateral.FormatV3}, func([64]byte) (string, []byte, error) {
+		return document.SEVSNPReportV1Format, []byte("quote"), nil
+	})
+	require.NoError(t, err)
+
+	start := time.Now()
+	_, err = e.VerifyDocument(raw, other)
+	require.ErrorIs(t, err, errs.ErrAttestation)
+	require.ErrorContains(t, err, "challenge nonce does not match")
+	require.Less(t, time.Since(start), verificationRetryDelay, "no retry")
+
+	_, err = e.VerifyDocument(raw, nonce)
+	require.ErrorIs(t, err, errs.ErrAttestation, "the document is verified")
+	require.NotContains(t, err.Error(), "challenge nonce")
+	var rejected *verify.VerificationError
+	require.ErrorAs(t, err, &rejected)
+	require.Equal(t, "enclave.example", rejected.Report.Metadata.Host, "the report names the enclave")
+
+	_, err = e.VerifyDocument(raw, nonce[:4])
+	require.ErrorIs(t, err, errs.ErrConfiguration, "a short nonce")
 }
 
 func TestLiveVerify(t *testing.T) {
