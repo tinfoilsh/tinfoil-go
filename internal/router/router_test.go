@@ -539,3 +539,9 @@ func TestCheckHostAcceptsOnlyOneSpellingOfARouter(t *testing.T) {
 		assert.Error(t, checkHost(host), host)
 	}
 }
+
+func TestCheckHostQuotesOnlyTheStartOfALongHost(t *testing.T) {
+	err := checkHost(strings.Repeat("%", 1<<20))
+	require.Error(t, err)
+	assert.Less(t, len(err.Error()), 1024, "the message must not carry the whole value")
+}

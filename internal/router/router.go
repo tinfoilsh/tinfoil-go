@@ -125,6 +125,12 @@ func checkHost(host string) error {
 		return fmt.Errorf("router fetch named no router: missing %s header", HostHeader)
 	}
 	if !isRouterHost(host) {
+		// The value comes from the router source and can be as long as a
+		// response header, so the message quotes only its start.
+		const quoted = 256
+		if len(host) > quoted {
+			host = host[:quoted] + "…"
+		}
 		return fmt.Errorf("invalid router host %q: want a DNS name or IP address with an optional port", host)
 	}
 	return nil
