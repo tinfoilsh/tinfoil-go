@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -155,7 +156,14 @@ func isRouterHost(host string) bool {
 	if len(name) > 253 {
 		return false
 	}
-	for _, label := range strings.Split(name, ".") {
+	labels := strings.Split(name, ".")
+	// URL parsers read a name that ends in a number as an IPv4 address, in
+	// any of several spellings (127.1, 0x7f.0.0.1, 127.000.0.1), so such a
+	// name must be the one dotted-decimal spelling.
+	if last := labels[len(labels)-1]; isDigits(last) || strings.HasPrefix(strings.ToLower(last), "0x") {
+		return isDottedDecimal(labels)
+	}
+	for _, label := range labels {
 		if label == "" || len(label) > 63 {
 			return false
 		}
@@ -163,6 +171,35 @@ func isRouterHost(host string) bool {
 			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
 				return false
 			}
+		}
+	}
+	return true
+}
+
+// isDottedDecimal reports whether labels are the four octets of an IPv4
+// address, each from 0 to 255 with no leading zero.
+func isDottedDecimal(labels []string) bool {
+	if len(labels) != 4 {
+		return false
+	}
+	for _, label := range labels {
+		if !isDigits(label) || len(label) > 3 || len(label) > 1 && label[0] == '0' {
+			return false
+		}
+		if n, _ := strconv.Atoi(label); n > 255 {
+			return false
+		}
+	}
+	return true
+}
+
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
 		}
 	}
 	return true
