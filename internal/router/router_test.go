@@ -523,7 +523,7 @@ func TestLiveClientFallbackEnclave(t *testing.T) {
 }
 
 func TestCheckHostAcceptsOnlyOneSpellingOfARouter(t *testing.T) {
-	for _, host := range []string{"router.example", "ROUTER.example", "router.example:8443", "a", "192.0.2.1", "192.0.2.1:443", "[2001:db8::1]", "[2001:DB8::1]:443", "[::1]", "0.0.0.0", "255.255.255.255", "1x.example", "a.0b"} {
+	for _, host := range []string{"router.example", "ROUTER.example", "router.example:8443", "a", "192.0.2.1", "192.0.2.1:8443", "[2001:db8::1]", "[2001:DB8::1]:8443", "[::1]", "a.example:444", "a.example:4430", "0.0.0.0", "255.255.255.255", "1x.example", "a.0b"} {
 		assert.NoError(t, checkHost(host), host)
 	}
 	for _, host := range []string{
@@ -532,6 +532,7 @@ func TestCheckHostAcceptsOnlyOneSpellingOfARouter(t *testing.T) {
 		"a.example/path", "user@a.example", "a.example?q", "a.example#f",
 		"[fe80::1%25en0]", "[fe80::1%en0]", "[2001:0db8::1]", "[2001:db8:0:0:0:0:0:1]", "[192.0.2.1]", "[::1", "[::1]x", "[::1]:0",
 		"a.example:", "a.example:0", "a.example:0443", "a.example:65536", "a.example:+443", "a:b:c",
+		"a.example:443", "[::1]:443", "192.0.2.1:443", "[::ffff:192.0.2.1]", "[::ffff:c000:201]", "[::FFFF:192.0.2.1]:8443",
 		"127.1", "127.000.0.1", "256.0.0.1", "1.2.3.4.5", "0x7f.0.0.1", "a.0x7f", "a.0X7F", "a.123", "01.2.3.4",
 		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 127) + "aa",
 	} {

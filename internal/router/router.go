@@ -115,8 +115,9 @@ func fetchFromTinfoil(ctx context.Context, nonce []byte, exclude []string) (stri
 
 // checkHost checks that host is a router host: a DNS name or IPv4 address
 // of letters, digits and hyphens in non-empty labels, or a bracketed IPv6
-// address in its canonical form with no zone, either with an optional port
-// from 1 to 65535 without leading zeros. It is stricter than an explicit
+// address in its canonical form with no zone that isn't IPv4-mapped, either
+// with an optional port from 1 to 65535 without leading zeros, other than
+// the default 443. It is stricter than an explicit
 // enclave host, so that each router has one spelling and an excluded router
 // can't come back under another, such as a percent-encoded one.
 func checkHost(host string) error {
@@ -138,7 +139,7 @@ func isRouterHost(host string) bool {
 		}
 		literal, rest := host[1:end], host[end+1:]
 		addr, err := netip.ParseAddr(literal)
-		if err != nil || !addr.Is6() || addr.Zone() != "" || !strings.EqualFold(addr.String(), literal) {
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.Zone() != "" || !strings.EqualFold(addr.String(), literal) {
 			return false
 		}
 		if rest == "" {
@@ -206,9 +207,10 @@ func isDigits(s string) bool {
 }
 
 // isPort reports whether s is a port from 1 to 65535 in decimal digits with
-// no leading zero.
+// no leading zero, other than 443, the default, which a router host leaves
+// out so that it has one spelling.
 func isPort(s string) bool {
-	if s == "" || len(s) > 5 || s[0] == '0' {
+	if s == "" || len(s) > 5 || s[0] == '0' || s == "443" {
 		return false
 	}
 	n := 0
