@@ -80,8 +80,8 @@ func URL(baseURL string, nonce []byte, exclude []string) (string, error) {
 // endpoint at baseURL, at the address that URL gives, with the SDK's identity
 // headers. It applies the bounds of an attestation fetch: 30 seconds, a body
 // of at most 32 MiB, and no redirect to a URL that isn't HTTPS. A response
-// whose HostHeader is missing or isn't a host with an optional port is a
-// network error, as is any other failure to fetch it, except that a request
+// whose HostHeader is missing, repeated or isn't a host with an optional
+// port is a network error, as is any other failure to fetch it, except that a request
 // or read that stops because ctx ended returns its error with no category,
 // matching ctx.Err() with errors.Is. A baseURL that doesn't form a request is
 // a configuration error.
@@ -93,6 +93,11 @@ func Fetch(ctx context.Context, baseURL string, nonce []byte, exclude []string) 
 	doc, header, err := fetch.GetWithHeader(ctx, target, fetch.MaxDocumentBytes, "router attestation document")
 	if err != nil {
 		return "", nil, err
+	}
+	// A repeated header is refused rather than read for its first value,
+	// since the response would name more than one router.
+	if values := header.Values(HostHeader); len(values) > 1 {
+		return "", nil, errs.Network(fmt.Errorf("router fetch named %d routers: repeated %s header", len(values), HostHeader))
 	}
 	host := header.Get(HostHeader)
 	if err := checkHost(host); err != nil {

@@ -197,6 +197,27 @@ func TestFetchAppliesTheFetchRules(t *testing.T) {
 	}
 }
 
+func TestFetchRefusesARepeatedHostHeader(t *testing.T) {
+	nonce := make([]byte, document.NonceSize)
+	for name, hosts := range map[string][]string{
+		"two routers":     {"a.example", "b.example"},
+		"the same router": {"a.example", "a.example"},
+		"one of them bad": {"a.example", "a .example"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setDefaultClient(t, func(req *http.Request) (*http.Response, error) {
+				resp := routerResponse(req, http.StatusOK, "", "document")
+				for _, host := range hosts {
+					resp.Header.Add(HostHeader, host)
+				}
+				return resp, nil
+			})
+			_, _, err := Fetch(t.Context(), defaultBaseURL, nonce, nil)
+			require.ErrorIs(t, err, errs.ErrNetwork)
+		})
+	}
+}
+
 func TestFetchRefusesInsecureRedirects(t *testing.T) {
 	nonce := make([]byte, document.NonceSize)
 	for location, refused := range map[string]bool{

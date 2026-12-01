@@ -141,7 +141,7 @@ type RouterAttestationRelay struct {
 
 // FetchRouterAttestation fetches a candidate router and its document for nonce
 // through the relay. A failure to fetch it, including an error status, a body
-// over 32 MiB, a missing or invalid Tinfoil-Router-Host header, or the fetch's
+// over 32 MiB, a missing, repeated or invalid Tinfoil-Router-Host header, or the fetch's
 // own limit of 30 seconds, is an ErrNetwork error, except that the caller's
 // cancellation is returned with no category: when the fetch stops because ctx
 // ended, the error matches ctx.Err() with errors.Is, possibly wrapped, as
