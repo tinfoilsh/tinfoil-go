@@ -52,11 +52,18 @@ func Relayed(ctx context.Context, relayURL, host string, nonce []byte) ([]byte, 
 // its error with no category, matching ctx.Err() with errors.Is. A failure
 // that came first, or its own 30-second limit, is a network error.
 func Get(ctx context.Context, target string, limit int, what string) ([]byte, error) {
+	body, _, err := GetWithHeader(ctx, target, limit, what)
+	return body, err
+}
+
+// GetWithHeader fetches target as Get does, and also returns the headers of a
+// successful response.
+func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, errs.Configuration(err)
+		return nil, nil, errs.Configuration(err)
 	}
 	req.Header.Set(sdkNameHeader, sdkinfo.Name)
 	req.Header.Set(sdkVersionHeader, sdkinfo.Version())
@@ -81,22 +88,22 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 	client.CheckRedirect = RefuseInsecureRedirects
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, errs.Interrupted(ctx, err)
+		return nil, nil, errs.Interrupted(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode > 299 {
-		return nil, errs.Network(fmt.Errorf("HTTP GET %s: %d %s", target, resp.StatusCode, resp.Status))
+		return nil, nil, errs.Network(fmt.Errorf("HTTP GET %s: %d %s", target, resp.StatusCode, resp.Status))
 	}
 	// LimitReader truncates silently. Reading one byte past the limit tells an
 	// oversized response apart from one of exactly the maximum size.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
-		return nil, errs.Interrupted(ctx, err)
+		return nil, nil, errs.Interrupted(ctx, err)
 	}
 	if len(body) > limit {
-		return nil, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
+		return nil, nil, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
 	}
-	return body, nil
+	return body, resp.Header, nil
 }
 
 // RefuseInsecureRedirects is an http.Client CheckRedirect that refuses a
@@ -188,7 +195,14 @@ func checkTarget(host string, nonce []byte) error {
 	if len(nonce) != document.NonceSize {
 		return fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce))
 	}
-	if !isAuthority(host) {
+	return CheckHost(host)
+}
+
+// CheckHost checks that host is a host name with an optional port that forms
+// an https origin with nothing else: no scheme, user information, path, query
+// or fragment. It accepts the hosts that an attestation fetch accepts.
+func CheckHost(host string) error {
+	if host == "" || !isAuthority(host) {
 		return fmt.Errorf("invalid host %q: want a host with an optional port", host)
 	}
 	return nil
@@ -203,6 +217,10 @@ func isAuthority(s string) bool {
 
 // Timeout bounds one attestation fetch, whoever performs it.
 const Timeout = attestationFetchTimeout
+
+// MaxDocumentBytes bounds the size of one attestation document, whoever
+// fetches it.
+const MaxDocumentBytes = maxAttestationBytes
 
 const (
 	attestationEndpoint     = "/.well-known/tinfoil-attestation"

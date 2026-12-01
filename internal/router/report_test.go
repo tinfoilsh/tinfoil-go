@@ -48,15 +48,17 @@ func (a *attempts) hosts() []string {
 // Discovery reports the attempt of every router that it tries, and of the
 // fallback, each with its own host.
 func TestDiscoveryReportsEveryRouterTried(t *testing.T) {
-	keepOrder(t)
 	synctest.Test(t, func(t *testing.T) {
 		seen := &attempts{}
 		unreachable := errors.New("unreachable")
 		h, err := Discover(context.Background(), Options{
 			NewTransport:   newTLS,
 			OnVerification: seen.record,
-			List: func(context.Context) ([]string, error) {
-				return []string{"a.example", "b.example"}, nil
+			Fetch: func(_ context.Context, nonce []byte, exclude []string) (string, []byte, error) {
+				if len(exclude) == 2 {
+					return "", nil, errors.New("no router left")
+				}
+				return []string{"a.example", "b.example"}[len(exclude)], builtDocument(t, nonce), nil
 			},
 			FetchAttestation: func(context.Context, string, []byte) ([]byte, error) { return nil, unreachable },
 		})
@@ -75,7 +77,6 @@ func TestDiscoveryReportsEveryRouterTried(t *testing.T) {
 // A router that fails verification is reported and skipped; the chosen one is
 // reported too, and the client's last verification describes it.
 func TestDiscoveryReportsTheSkippedAndTheChosenRouter(t *testing.T) {
-	keepOrder(t)
 	seen := &attempts{}
 	rejected := errs.Attestation(verifytest.Rejected("report signature is invalid"))
 	h, err := Discover(context.Background(), Options{
@@ -92,7 +93,9 @@ func TestDiscoveryReportsTheSkippedAndTheChosenRouter(t *testing.T) {
 				}}), nil
 			}, func(_ string, r *verify.VerificationReport, err error) { e.Notify(r, err) }))
 		},
-		List: func(context.Context) ([]string, error) { return []string{"bad.example", "good.example"}, nil },
+		Fetch: func(_ context.Context, nonce []byte, exclude []string) (string, []byte, error) {
+			return []string{"bad.example", "good.example"}[len(exclude)], builtDocument(t, nonce), nil
+		},
 	})
 	require.NoError(t, err)
 	require.Equal(t, "good.example", h.Enclave().Host())

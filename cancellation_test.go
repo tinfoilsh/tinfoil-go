@@ -44,8 +44,8 @@ var fetchHelpers = map[string]struct {
 		_, err := AttestationRelay{URL: "https://relay.example"}.FetchAttestation(ctx, "enclave.example", make([]byte, document.NonceSize))
 		return err
 	}, 30 * time.Second},
-	"RouterListRelay": {func(ctx context.Context) error {
-		_, err := RouterListRelay{URL: "https://relay.example"}.FetchRouterList(ctx)
+	"RouterAttestationRelay": {func(ctx context.Context) error {
+		_, _, err := RouterAttestationRelay{URL: "https://relay.example"}.FetchRouterAttestation(ctx, make([]byte, document.NonceSize), nil)
 		return err
 	}, 30 * time.Second},
 	"FetchCatalog": {func(ctx context.Context) error {
@@ -182,23 +182,23 @@ func TestTheVerificationTimeoutIsANetworkError(t *testing.T) {
 				require.ErrorIs(t, err, context.DeadlineExceeded)
 				require.Equal(t, 61*time.Second, time.Since(start), "two attempts of 30 seconds and the retry delay")
 
-				var listErr error
+				var routerErr error
 				_, err = NewRouterHTTPClient(context.Background(), &RouterOptions{
 					FetchAttestation: fetcher,
-					FetchRouterList: RouterListFetcherFunc(func(ctx context.Context) ([]string, error) {
+					FetchRouterAttestation: RouterAttestationFetcherFunc(func(ctx context.Context, _ []byte, _ []string) (string, []byte, error) {
 						<-ctx.Done()
-						listErr = ctx.Err()
-						return nil, listErr
+						routerErr = ctx.Err()
+						return "", nil, routerErr
 					}),
 				})
-				require.Equal(t, context.DeadlineExceeded, listErr)
-				require.ErrorIs(t, err, ErrNetwork, "discovery's timeout counts as an empty list, and the fallback's as a network error")
+				require.Equal(t, context.DeadlineExceeded, routerErr)
+				require.ErrorIs(t, err, ErrNetwork, "discovery's timeout is a failed fetch, and the fallback's a network error")
 			})
 		})
 	}
 }
 
-func TestARouterListRelayTimeoutFallsBack(t *testing.T) {
+func TestARouterRelayTimeoutFallsBack(t *testing.T) {
 	hangEveryFetch(t)
 	synctest.Test(t, func(t *testing.T) {
 		var hosts []string
@@ -207,9 +207,9 @@ func TestARouterListRelayTimeoutFallsBack(t *testing.T) {
 				hosts = append(hosts, host)
 				return nil, errors.New("unreachable")
 			}),
-			FetchRouterList: RouterListRelay{URL: "https://relay.example"},
+			FetchRouterAttestation: RouterAttestationRelay{URL: "https://relay.example"},
 		})
 		require.ErrorIs(t, err, ErrNetwork)
-		require.Equal(t, []string{"inference.tinfoil.sh", "inference.tinfoil.sh"}, hosts, "the list's timeout counts as an empty list")
+		require.Equal(t, []string{"inference.tinfoil.sh", "inference.tinfoil.sh"}, hosts, "the relay's timeout is a failed fetch, which falls back")
 	})
 }

@@ -61,10 +61,20 @@ func (t *Transport) Reverify(ctx context.Context) (*verify.VerificationReport, e
 	return s.report.Clone(), nil
 }
 
-// VerifyOnce verifies like Reverify but doesn't retry a failed attempt, so a
-// caller trying several enclaves moves on quickly.
-func (t *Transport) VerifyOnce(ctx context.Context) (*verify.VerificationReport, error) {
-	s, err := t.verified(ctx, true, (*enclave.Enclave).VerifyOnce)
+// VerifyDocument verifies doc, the enclave's attestation document for nonce,
+// which the caller obtained, and publishes the outcome as Reverify does, so
+// that a verification that passes admits requests without another. It makes
+// one attempt, as enclave.Enclave.VerifyDocument does, and passes the attempt
+// to the enclave's OnVerification.
+//
+// It shares the verification in progress with EnsureVerified and Reverify,
+// so a caller that joins another's refresh gets that refresh's outcome
+// rather than the verification of doc. Call it only on a transport that
+// nothing else uses yet, as discovery does with each candidate.
+func (t *Transport) VerifyDocument(ctx context.Context, doc, nonce []byte) (*verify.VerificationReport, error) {
+	s, err := t.verified(ctx, true, func(e *enclave.Enclave, _ func(error)) (*verify.VerificationReport, error) {
+		return e.VerifyDocument(doc, nonce)
+	})
 	if err != nil {
 		return nil, err
 	}

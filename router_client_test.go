@@ -3,9 +3,7 @@ package tinfoil
 import (
 	"context"
 	"errors"
-	"io"
 	"net/http"
-	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -21,7 +19,7 @@ func TestNewRouterHTTPClientWritesNoCacheSecretFile(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "atc.tinfoil.sh" {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: req}, nil // no router
 			}
 			return nil, errors.New("no network in this test")
 		})}
@@ -64,7 +62,7 @@ func TestNewRouterHTTPClientVerifiesTheFallbackUnderItsContext(t *testing.T) {
 		}()
 		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "atc.tinfoil.sh" {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("[]")), Request: req}, nil
+				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: req}, nil // no router
 			}
 			<-release // the fallback's attestation never arrives
 			return nil, errors.New("unreachable")

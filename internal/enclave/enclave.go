@@ -24,9 +24,8 @@ var ErrFreshnessExpired = errors.New("attestation freshness witnesses have expir
 var errNoTLSKey = fmt.Errorf("document endorses no %q key", document.CryptoMaterialIDTLS)
 
 const (
-	verificationRetries          = 1
-	candidateVerificationRetries = 0
-	verificationRetryDelay       = time.Second
+	verificationRetries    = 1
+	verificationRetryDelay = time.Second
 )
 
 // Config describes an Enclave.
@@ -63,7 +62,8 @@ type Enclave struct {
 	check func(v *verify.VerifiedFacts) error
 	// onVerification is the caller's OnVerification, or nil.
 	onVerification func(host string, report *verify.VerificationReport, err error)
-	// fetch, when set, replaces fetching and verifying a document, for tests.
+	// fetch, when set, replaces obtaining and verifying a document, including
+	// one passed to VerifyDocument, for tests.
 	fetch func() (*verify.VerificationReport, error)
 }
 
@@ -98,7 +98,8 @@ func New(c Config) (*Enclave, error) {
 }
 
 // NewForTest returns an Enclave for host that verifies by calling fetch
-// instead of fetching and verifying a document, and reports each attempt to
+// instead of fetching and verifying a document, or verifying one passed to
+// VerifyDocument, and reports each attempt to
 // onVerification, which may be nil. It is for the tests of packages built on
 // enclave.
 func NewForTest(host string, fetch func() (*verify.VerificationReport, error), onVerification func(string, *verify.VerificationReport, error)) *Enclave {
@@ -126,24 +127,30 @@ func (e *Enclave) Verifier() *verify.Verifier {
 // fails and is retried is passed to retried, which may be nil, before the
 // retry starts; the outcome of the last attempt is Verify's result.
 func (e *Enclave) Verify(retried func(error)) (*verify.VerificationReport, error) {
-	return e.verify(verificationRetries, retried)
+	return e.verify(verificationRetries, retried, e.fetchVerification)
 }
 
-// VerifyOnce verifies like Verify but doesn't retry a failed attempt, so a
-// caller trying several enclaves moves on quickly. It never calls retried.
-func (e *Enclave) VerifyOnce(retried func(error)) (*verify.VerificationReport, error) {
-	return e.verify(candidateVerificationRetries, retried)
+// VerifyDocument verifies doc, the enclave's attestation document for nonce,
+// which the caller obtained, such as a router that discovery fetched together
+// with its document. It runs the steps that Verify runs on a document that it
+// fetched itself, and its report is the same, but it makes one attempt, since
+// a retry would need a new document that answers a new nonce.
+func (e *Enclave) VerifyDocument(doc, nonce []byte) (*verify.VerificationReport, error) {
+	return e.verify(0, nil, func() (*verify.VerificationReport, error) {
+		return e.verifyDocument(doc, nonce)
+	})
 }
 
-func (e *Enclave) verify(retries int, retried func(error)) (*verify.VerificationReport, error) {
-	fetch := e.fetch
-	if fetch == nil {
-		fetch = e.fetchVerification
+// verify runs obtain, which fetches or is given a document and verifies it,
+// checks its result, and retries a failure up to retries times.
+func (e *Enclave) verify(retries int, retried func(error), obtain func() (*verify.VerificationReport, error)) (*verify.VerificationReport, error) {
+	if e.fetch != nil {
+		obtain = e.fetch
 	}
 	var verified *verify.VerificationReport
 	var err, firstErr error
 	for attempt := 0; ; attempt++ {
-		verified, err = fetch()
+		verified, err = obtain()
 		e.nameHost(verified, err)
 		if err == nil && verified.VerifiedFacts == nil {
 			err = errs.Attestation(errors.New("verification passed without verified facts"))
@@ -240,7 +247,15 @@ func (e *Enclave) fetchVerification() (*verify.VerificationReport, error) {
 		// A caller's fetcher may already report an SDK category.
 		return nil, errs.WrapNetwork(err)
 	}
+	return e.verifyDocument(docBytes, nonce)
+}
 
+// verifyDocument verifies docBytes as the enclave's document for nonce, and
+// requires the keys that a transport binds traffic to.
+func (e *Enclave) verifyDocument(docBytes, nonce []byte) (*verify.VerificationReport, error) {
+	if err := fetch.CheckTarget(e.host, nonce); err != nil {
+		return nil, errs.Configuration(err)
+	}
 	verified, err := e.verifier.VerifyV3(docBytes, nonce, e.pin)
 	if err != nil {
 		return nil, fromVerify(err)
