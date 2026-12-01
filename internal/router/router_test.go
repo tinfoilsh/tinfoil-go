@@ -521,3 +521,19 @@ func TestLiveClientFallbackEnclave(t *testing.T) {
 	_, err = defaultClient.Verify(nil)
 	assert.NoError(t, err)
 }
+
+func TestCheckHostAcceptsOnlyOneSpellingOfARouter(t *testing.T) {
+	for _, host := range []string{"router.example", "ROUTER.example", "router.example:8443", "a", "192.0.2.1", "192.0.2.1:443", "[2001:db8::1]", "[2001:DB8::1]:443", "[::1]"} {
+		assert.NoError(t, checkHost(host), host)
+	}
+	for _, host := range []string{
+		"", "router-%61.example", "a.example%3A443", "a.example,b.example", "a.example, b.example",
+		"a.example.", "a..example", ".a.example", "a_b.example", "router .example", "https://a.example",
+		"a.example/path", "user@a.example", "a.example?q", "a.example#f",
+		"[fe80::1%25en0]", "[fe80::1%en0]", "[2001:0db8::1]", "[2001:db8:0:0:0:0:0:1]", "[192.0.2.1]", "[::1", "[::1]x", "[::1]:0",
+		"a.example:", "a.example:0", "a.example:0443", "a.example:65536", "a.example:+443", "a:b:c",
+		strings.Repeat("a", 64) + ".example", strings.Repeat("a.", 127) + "aa",
+	} {
+		assert.Error(t, checkHost(host), host)
+	}
+}

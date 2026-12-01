@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strings"
@@ -111,12 +112,76 @@ func fetchFromTinfoil(ctx context.Context, nonce []byte, exclude []string) (stri
 	return Fetch(ctx, defaultBaseURL, nonce, exclude)
 }
 
-// checkHost checks a candidate's host as an explicit enclave host is checked.
+// checkHost checks that host is a router host: a DNS name or IPv4 address
+// of letters, digits and hyphens in non-empty labels, or a bracketed IPv6
+// address in its canonical form with no zone, either with an optional port
+// from 1 to 65535 without leading zeros. It is stricter than an explicit
+// enclave host, so that each router has one spelling and an excluded router
+// can't come back under another, such as a percent-encoded one.
 func checkHost(host string) error {
 	if host == "" {
 		return fmt.Errorf("router fetch named no router: missing %s header", HostHeader)
 	}
-	return fetch.CheckHost(host)
+	if !isRouterHost(host) {
+		return fmt.Errorf("invalid router host %q: want a DNS name or IP address with an optional port", host)
+	}
+	return nil
+}
+
+func isRouterHost(host string) bool {
+	name, port := host, ""
+	if strings.HasPrefix(host, "[") {
+		end := strings.IndexByte(host, ']')
+		if end < 0 {
+			return false
+		}
+		literal, rest := host[1:end], host[end+1:]
+		addr, err := netip.ParseAddr(literal)
+		if err != nil || !addr.Is6() || addr.Zone() != "" || !strings.EqualFold(addr.String(), literal) {
+			return false
+		}
+		if rest == "" {
+			return true
+		}
+		port, ok := strings.CutPrefix(rest, ":")
+		return ok && isPort(port)
+	}
+	if i := strings.LastIndexByte(host, ':'); i >= 0 {
+		name, port = host[:i], host[i+1:]
+		if !isPort(port) {
+			return false
+		}
+	}
+	if len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for _, c := range label {
+			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// isPort reports whether s is a port from 1 to 65535 in decimal digits with
+// no leading zero.
+func isPort(s string) bool {
+	if s == "" || len(s) > 5 || s[0] == '0' {
+		return false
+	}
+	n := 0
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+		n = n*10 + int(c-'0')
+	}
+	return n <= 65535
 }
 
 // Options are the inputs of Discover.
