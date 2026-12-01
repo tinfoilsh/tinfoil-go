@@ -71,6 +71,10 @@ func GetWithHeader(ctx context.Context, target string, limit int, what string) (
 	// transport, proxy or timeout) still apply, while the CheckRedirect below
 	// leaves the shared client untouched.
 	client := *http.DefaultClient
+	// Send no cookies: these requests carry the SDK's identity and nothing
+	// that identifies the caller, even when the application installed a
+	// cookie jar on http.DefaultClient and the relay shares its origin.
+	client.Jar = nil
 	// A nil Transport means http.DefaultTransport; resolve it so it can be
 	// cloned below.
 	if client.Transport == nil {
