@@ -23,8 +23,8 @@ type GatewayOptions struct {
 	// request for any other model fails with ErrConfiguration without
 	// contacting a replica.
 	ModelPins map[string]ModelPin
-	// Policy is the verification policy for pins that set no Policy; the
-	// zero Policy keeps every default.
+	// Policy is the verification policy for models without a pin and for
+	// pins that set no Policy; the zero Policy keeps every default.
 	// The client copies it, so later changes by the caller have no effect.
 	Policy verify.Policy
 	// VerificationCheck is called with each replica's verified facts, as
