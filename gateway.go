@@ -17,8 +17,9 @@ const defaultGatewayURL = "https://inference-gateway.tinfoil.sh/"
 
 // GatewayOptions configures a GatewayHTTPClient.
 type GatewayOptions struct {
-	// ModelPins pins models to repositories. The client serves only the
-	// models that it has pins for, so at least one pin is required, and a
+	// ModelPins pins models to repositories. A model without a pin is served
+	// only from the tinfoil-inference config registry project that the
+	// catalog names for it, which its replicas are verified against; a
 	// request for any other model fails with ErrConfiguration without
 	// contacting a replica.
 	ModelPins map[string]ModelPin

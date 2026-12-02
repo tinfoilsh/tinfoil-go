@@ -48,9 +48,12 @@ const (
 	cacheRouteDomainTag = "tinfoil/client-cache-route/v2"
 )
 
-// gatewayPolicy serves only the models that it has pins for.
+// gatewayPolicy serves the models that it has pins for, and the others from
+// the catalog's trusted projects.
 type gatewayPolicy struct {
 	pins map[string]pinnedModel
+	// verifier is the policy for models without a pin.
+	verifier *verify.Verifier
 }
 
 // pinnedModel is a ModelPin with the verifier that its policy selects.
@@ -62,14 +65,11 @@ type pinnedModel struct {
 // newGatewayPolicy builds the verifiers that policy and each pin's policy
 // select, which copies them. policy applies to the pins that set none.
 func newGatewayPolicy(modelPins map[string]ModelPin, policy verify.Policy) (gatewayPolicy, error) {
-	if len(modelPins) == 0 {
-		return gatewayPolicy{}, fmt.Errorf("a gateway client requires at least one model pin")
-	}
 	v, err := verify.NewVerifier(nil, policy)
 	if err != nil {
 		return gatewayPolicy{}, fmt.Errorf("gateway verification policy: %w", err)
 	}
-	p := gatewayPolicy{pins: make(map[string]pinnedModel, len(modelPins))}
+	p := gatewayPolicy{pins: make(map[string]pinnedModel, len(modelPins)), verifier: v}
 	for model, pin := range modelPins {
 		if strings.TrimSpace(model) == "" || !strings.HasPrefix(pin.Repo, trustedRepoOwner) {
 			return gatewayPolicy{}, fmt.Errorf("model pin %q repository %q must belong to %s", model, pin.Repo, trustedRepoOwner)
@@ -90,11 +90,14 @@ func newGatewayPolicy(modelPins map[string]ModelPin, policy verify.Policy) (gate
 
 func (p *gatewayPolicy) resolve(model string, catalog Catalog) ([]string, replica, error) {
 	pin, pinned := p.pins[model]
-	if !pinned {
-		return nil, replica{}, errs.Configuration(fmt.Errorf("model %q is not pinned", model))
-	}
 	entry := catalog[model]
-	if !entry.trusted() {
+	if !pinned {
+		if !entry.trustedProject() {
+			return nil, replica{}, errs.Configuration(fmt.Errorf("model %q is not pinned and has no valid bare %s project with replicas in the gateway catalog", model, trustedProjectNamespace))
+		}
+		return entry.Hosts, replica{ref: entry.Project, model: model}, nil
+	}
+	if !entry.trustedRepo() {
 		return nil, replica{}, errs.Configuration(fmt.Errorf("model %q has no valid bare %s repository with replicas in the gateway catalog", model, trustedRepoOwner))
 	}
 	if repo, _, _ := strings.Cut(pin.repo, "@"); entry.Repo != repo {
@@ -104,15 +107,27 @@ func (p *gatewayPolicy) resolve(model string, catalog Catalog) ([]string, replic
 }
 
 // verifierFor returns the policy that a replica of r is verified under: the
-// policy of r's pin.
+// policy of r's pin, or the gateway's without one.
 func (p *gatewayPolicy) verifierFor(r replica) *verify.Verifier {
-	return p.pins[r.model].verifier
+	if pin, pinned := p.pins[r.model]; pinned {
+		return pin.verifier
+	}
+	return p.verifier
 }
 
 // replica keys a verified replica by its host, the pinned reference and the
 // pinned model, so that two pins that share a host and a reference are
 // verified independently, each under its own pin's policy.
 type replica struct{ host, ref, model string }
+
+// pin is what a replica of r is verified against.
+func (r replica) pin() verify.Pin {
+	if strings.HasPrefix(r.ref, trustedProjectNamespace) {
+		return verify.Pin{Project: r.ref}
+	}
+	// Tinfoil owns model names in both namespaces.
+	return verify.Pin{Repo: r.ref, Project: r.ref}
+}
 
 // ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest]. A nil
 // Policy inherits the gateway's; a non-nil one replaces it.
@@ -129,8 +144,7 @@ type Config struct {
 	// Catalog is read on every request; nil fetches it from the gateway on
 	// first use and refreshes it every catalogRefreshInterval.
 	Catalog func() Catalog
-	// ModelPins names the only models that are served; at least one is
-	// required.
+	// ModelPins names the models that are served from a pinned repository.
 	ModelPins map[string]ModelPin
 	// Policy is the verification policy for pins that set none.
 	Policy verify.Policy
@@ -164,8 +178,7 @@ func NewTransport(c Config) (*Transport, error) {
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
 		build: func(r replica) (*verifiedReplicaTransport, error) {
-			// Tinfoil owns model names in both namespaces.
-			e, err := enclave.New(enclave.Config{Host: r.host, FetchAttestation: relay, Pin: verify.Pin{Repo: r.ref, Project: r.ref}, Verifier: policy.verifierFor(r), VerificationCheck: c.VerificationCheck, OnVerification: c.OnVerification})
+			e, err := enclave.New(enclave.Config{Host: r.host, FetchAttestation: relay, Pin: r.pin(), Verifier: policy.verifierFor(r), VerificationCheck: c.VerificationCheck, OnVerification: c.OnVerification})
 			if err != nil {
 				return nil, err
 			}

@@ -13,7 +13,8 @@ type Catalog = gateway.Catalog
 
 // FetchCatalog reads the catalog of the gateway at the root of host, from
 // https://{host}/catalog, keeping only models with replicas of a bare
-// tinfoilsh/ repository, without a tag or digest.
+// tinfoilsh/ repository or tinfoil-inference/ project, without a tag or
+// digest.
 //
 // A failure to fetch or read the catalog is an ErrNetwork error, including
 // when the fetch reaches its own limit of 10 seconds, except that the

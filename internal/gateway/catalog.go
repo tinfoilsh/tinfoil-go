@@ -28,11 +28,15 @@ const (
 	catalogRefreshInterval = 10 * time.Second
 	maxCatalogBytes        = 2 << 20
 	trustedRepoOwner       = "tinfoilsh/"
+	// trustedProjectNamespace is the config registry namespace of Tinfoil's
+	// model enclaves, which the client trusts without a pin.
+	trustedProjectNamespace = "tinfoil-inference/"
 )
 
 type CatalogEntry struct {
-	Repo  string   `json:"repo"`
-	Hosts []string `json:"hosts"`
+	Repo    string   `json:"repo"`
+	Project string   `json:"project"`
+	Hosts   []string `json:"hosts"`
 }
 
 // Catalog maps model names to untrusted repository and replica entries.
@@ -40,7 +44,7 @@ type Catalog map[string]CatalogEntry
 
 // FetchCatalog reads the catalog of the gateway at gatewayURL, from catalog
 // joined under its path, keeping only models with replicas of a bare
-// tinfoilsh/ repository, without a tag or digest. It reports a failure to
+// tinfoilsh/ repository or tinfoil-inference/ project. It reports a failure to
 // fetch or read the catalog as a network error, except that a request or read
 // that stops because ctx ended returns its error with no category, matching
 // ctx.Err() with errors.Is. A failure that came first, or its own 10-second
@@ -87,8 +91,21 @@ func readCatalog(ctx context.Context, r io.Reader) (Catalog, error) {
 }
 
 func (e CatalogEntry) trusted() bool {
-	repo, _, _, err := verify.ParseReference(e.Repo)
-	return err == nil && repo == e.Repo && strings.HasPrefix(repo, trustedRepoOwner) && len(e.Hosts) > 0
+	return e.trustedRepo() || e.trustedProject()
+}
+
+func (e CatalogEntry) trustedRepo() bool {
+	return bareUnder(e.Repo, trustedRepoOwner) && len(e.Hosts) > 0
+}
+
+func (e CatalogEntry) trustedProject() bool {
+	return bareUnder(e.Project, trustedProjectNamespace) && len(e.Hosts) > 0
+}
+
+// bareUnder reports whether ref is owner's name, without a tag or digest.
+func bareUnder(ref, owner string) bool {
+	name, _, _, err := verify.ParseReference(ref)
+	return err == nil && name == ref && strings.HasPrefix(name, owner)
 }
 
 // catalogCache fetches the catalog on first use and refreshes it on use once

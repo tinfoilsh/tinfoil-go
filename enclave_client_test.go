@@ -252,6 +252,7 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	catalog := Catalog{
 		"pinned":   {Repo: "tinfoilsh/pinned", Hosts: []string{"a.example"}},
 		"unpinned": {Repo: "tinfoilsh/unpinned", Hosts: []string{"b.example"}},
+		"project":  {Project: "tinfoil-inference/project", Hosts: []string{"c.example"}},
 	}
 	gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{
 		Catalog:         func() Catalog { return catalog },
@@ -262,9 +263,9 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	require.Equal(t, "https://inference-gateway.tinfoil.sh/", gw.BaseURL())
 	models, err := gw.Models(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []string{"pinned"}, models)
+	require.Equal(t, []string{"pinned", "project"}, models)
 	_, err = gw.EnsureVerified(context.Background(), "unpinned")
-	require.ErrorIs(t, err, ErrConfiguration, "a model that the catalog lists but that has no pin is refused")
+	require.ErrorIs(t, err, ErrConfiguration, "a model that the catalog lists with a repository alone and that has no pin is refused")
 	resp, err := gw.Post(gw.BaseURL()+"v1/chat/completions", "application/json", strings.NewReader(`{"model":"unpinned"}`))
 	if resp != nil {
 		resp.Body.Close()
@@ -281,8 +282,6 @@ func TestNewGatewayHTTPClientRejectsInvalidOptions(t *testing.T) {
 	catalog := func() Catalog { return Catalog{} }
 	for name, opts := range map[string]*GatewayOptions{
 		"plaintext URL":         {URL: "http://gateway.example/", ModelPins: testModelPins, Catalog: catalog},
-		"no pins":               {Catalog: catalog},
-		"empty pins":            {ModelPins: map[string]ModelPin{}, Catalog: catalog},
 		"pin outside tinfoilsh": {ModelPins: map[string]ModelPin{"m": {Repo: "acme/m"}}, Catalog: catalog},
 		"invalid pin reference": {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m@"}}, Catalog: catalog},
 		"invalid policy":        {Policy: verify.Policy{FreshnessMaxAge: -1}, ModelPins: testModelPins, Catalog: catalog},

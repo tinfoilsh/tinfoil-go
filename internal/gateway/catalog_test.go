@@ -30,10 +30,17 @@ func TestReadCatalogKeepsOnlyTrustedEntries(t *testing.T) {
 		"ok": {"repo": "tinfoilsh/ok", "hosts": ["a.example"]},
 		"tagged": {"repo": "tinfoilsh/ok@v1", "hosts": ["a.example"]},
 		"other": {"repo": "acme/ok", "hosts": ["a.example"]},
-		"empty": {"repo": "tinfoilsh/empty", "hosts": []}
+		"empty": {"repo": "tinfoilsh/empty", "hosts": []},
+		"project": {"project": "tinfoil-inference/ok", "hosts": ["a.example"]},
+		"revision": {"project": "tinfoil-inference/ok@v1", "hosts": ["a.example"]},
+		"other project": {"project": "acme/ok", "hosts": ["a.example"]},
+		"empty project": {"project": "tinfoil-inference/empty", "hosts": []}
 	}`))
 	require.NoError(t, err)
-	require.Equal(t, Catalog{"ok": {Repo: "tinfoilsh/ok", Hosts: []string{"a.example"}}}, catalog)
+	require.Equal(t, Catalog{
+		"ok":      {Repo: "tinfoilsh/ok", Hosts: []string{"a.example"}},
+		"project": {Project: "tinfoil-inference/ok", Hosts: []string{"a.example"}},
+	}, catalog)
 }
 
 func TestFetchCatalogJoinsUnderTheGatewayURL(t *testing.T) {
