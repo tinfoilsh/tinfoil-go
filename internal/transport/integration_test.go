@@ -53,7 +53,7 @@ func TestLiveBasicChatCompletion(t *testing.T) {
 
 	// Prepare chat completion request
 	request := ChatCompletionRequest{
-		Model: "gpt-oss-120b",
+		Model: testutil.ChatModel(t, "https://"+host+"/"),
 		Messages: []Message{
 			{
 				Role:    "user",

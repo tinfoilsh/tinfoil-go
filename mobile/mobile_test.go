@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/tinfoilsh/tinfoil-go/internal/router"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
@@ -18,7 +19,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/verify/measurement"
 )
 
-const routerRepo = "tinfoilsh/confidential-model-router"
+const routerRepo = router.Name
 
 // Swift tells error types apart by prefix alone, so toMobileError must lead
 // each type's message with its exported prefix, and a verification error's
@@ -129,7 +130,7 @@ func TestCheckFreshRejectsExpired(t *testing.T) {
 func TestLiveVerify(t *testing.T) {
 	testutil.RequireLive(t)
 	nonce := NewNonce()
-	url, err := AttestationURL("inference.tinfoil.sh", "", nonce)
+	url, err := AttestationURL(router.FallbackHost, "", nonce)
 	require.NoError(t, err)
 	doc, err := testutil.Get(url)
 	require.NoError(t, err)

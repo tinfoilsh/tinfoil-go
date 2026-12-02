@@ -713,6 +713,36 @@ func TestModelPinPolicyInheritsOrReplaces(t *testing.T) {
 	require.Equal(t, defaults.FreshnessMaxAge(), p.verifierFor(replica{model: "replaces"}).FreshnessMaxAge())
 }
 
+// A model without a pin is served only from a project of the trusted
+// namespace that the catalog names, and its replicas are verified against
+// that project alone.
+func TestUnpinnedModelIsVerifiedAgainstItsCatalogProject(t *testing.T) {
+	p, err := newGatewayPolicy(map[string]ModelPin{"pinned": {Repo: "tinfoilsh/pinned"}}, verify.Policy{})
+	require.NoError(t, err)
+	hosts := []string{"a.example"}
+	catalog := Catalog{
+		"project":    {Repo: "tinfoilsh/project", Project: "tinfoil-inference/project", Hosts: hosts},
+		"pinned":     {Repo: "tinfoilsh/pinned", Project: "tinfoil-inference/pinned", Hosts: hosts},
+		"repository": {Repo: "tinfoilsh/repository", Hosts: hosts},
+		"elsewhere":  {Project: "tinfoilsh/elsewhere", Hosts: hosts},
+		"revision":   {Project: "tinfoil-inference/revision@v1", Hosts: hosts},
+	}
+	got, r, err := p.resolve("project", catalog)
+	require.NoError(t, err)
+	require.Equal(t, hosts, got)
+	require.Equal(t, verify.Pin{Project: "tinfoil-inference/project"}, r.pin())
+	require.Same(t, p.verifier, p.verifierFor(r))
+
+	_, r, err = p.resolve("pinned", catalog)
+	require.NoError(t, err)
+	require.Equal(t, verify.Pin{Repo: "tinfoilsh/pinned", Project: "tinfoilsh/pinned"}, r.pin(), "a pin takes precedence over the catalog's project")
+
+	for _, model := range []string{"repository", "elsewhere", "revision", "missing"} {
+		_, _, err := p.resolve(model, catalog)
+		require.ErrorIs(t, err, errs.ErrConfiguration, model)
+	}
+}
+
 // requireReportHost requires report to name host, in its metadata and in its
 // JSON form.
 func requireReportHost(t *testing.T, host string, report *verify.VerificationReport) {
