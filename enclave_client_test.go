@@ -414,10 +414,18 @@ func TestLiveVerificationCheck(t *testing.T) {
 		return catalog, model
 	}
 
+	// pinsOf pins a model that the catalog serves from a repository alone.
+	pinsOf := func(catalog Catalog, model string) map[string]ModelPin {
+		if catalog[model].Project != "" {
+			return nil
+		}
+		return map[string]ModelPin{model: {Repo: catalog[model].Repo}}
+	}
+
 	t.Run("the gateway skips a rejected replica", func(t *testing.T) {
 		check, keys := recorder(func(seen int) bool { return seen == 1 })
 		catalog, model := replicatedCatalog(t)
-		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: map[string]ModelPin{model: {Repo: catalog[model].Repo}}, Catalog: func() Catalog { return catalog }, VerificationCheck: check})
+		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
 		require.NoError(t, err)
 		verified, err := gw.EnsureVerified(context.Background(), model)
 		require.NoError(t, err)
@@ -431,7 +439,7 @@ func TestLiveVerificationCheck(t *testing.T) {
 	t.Run("the gateway checks each replica once", func(t *testing.T) {
 		check, keys := recorder(func(int) bool { return true })
 		catalog, model := replicatedCatalog(t)
-		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: map[string]ModelPin{model: {Repo: catalog[model].Repo}}, Catalog: func() Catalog { return catalog }, VerificationCheck: check})
+		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
 		require.NoError(t, err)
 		_, err = gw.EnsureVerified(context.Background(), model)
 		require.ErrorIs(t, err, rejection)
