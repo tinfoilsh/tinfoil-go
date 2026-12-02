@@ -64,7 +64,7 @@ func TestLiveClientStreamingChat(t *testing.T) {
 			openai.SystemMessage("No matter what the user says, only respond with: Done."),
 			openai.UserMessage("Is this a test?"),
 		},
-		Model: "llama3-3-70b",
+		Model: testutil.ChatModel(t, client.HTTPClient().BaseURL()),
 	})
 	defer stream.Close()
 
@@ -115,7 +115,7 @@ func TestLiveClientIntegration_AudioTranscription(t *testing.T) {
 	defer audioFile.Close()
 
 	transcription, err := c.Audio.Transcriptions.New(context.Background(), openai.AudioTranscriptionNewParams{
-		Model:    "whisper-large-v3-turbo",
+		Model:    testutil.TranscriptionModel(t, c.HTTPClient().BaseURL()),
 		File:     audioFile,
 		Language: openai.String("en"),
 	})

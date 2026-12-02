@@ -18,6 +18,7 @@ import (
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
+	"github.com/tinfoilsh/tinfoil-go/internal/router"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
@@ -310,10 +311,10 @@ func TestLiveRouterClient(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, verified, last, "a valid verification is reused")
 			require.Equal(t, "https://"+c.Enclave()+"/", c.BaseURL(), "Enclave is the router discovery chose")
-			require.Equal(t, "tinfoilsh/confidential-model-router", verified.VerifiedFacts.ConfigRepo(), "the router is verified under Tinfoil's router repository")
+			require.Equal(t, router.Name, verified.VerifiedFacts.ConfigRepo(), "the router is verified under Tinfoil's router repository")
 
 			completion, err := oc.Chat.Completions.New(context.Background(), openai.ChatCompletionNewParams{
-				Model:    "llama3-3-70b",
+				Model:    testutil.ChatModel(t, c.BaseURL()),
 				Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("Is this a test?")},
 			})
 			require.NoError(t, err)

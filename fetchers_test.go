@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
+	"github.com/tinfoilsh/tinfoil-go/internal/router"
 	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify"
@@ -555,7 +556,7 @@ func TestLiveAnotherEnclavesDocumentFailsAtChannelBinding(t *testing.T) {
 	other := AttestationFetcherFunc(func(ctx context.Context, _ string, nonce []byte) ([]byte, error) {
 		return fetch.Document(ctx, second, nonce)
 	})
-	c, err := NewEnclaveHTTPClient(t.Context(), first, RepoPin{Repo: "tinfoilsh/confidential-model-router"}, &EnclaveOptions{FetchAttestation: other})
+	c, err := NewEnclaveHTTPClient(t.Context(), first, RepoPin{Repo: router.Name}, &EnclaveOptions{FetchAttestation: other})
 	require.NoError(t, err, "the document verifies")
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, c.BaseURL()+"v1/models", nil)
 	require.NoError(t, err)
