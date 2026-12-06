@@ -27,7 +27,7 @@ type Policy struct {
 
 	// RequireTinfoilTDXQuote rejects a TDX document without a Tinfoil quote, a
 	// second signature over its TDX quote body. One that is present must
-	// verify whatever this is. SEV-SNP documents are not affected.
+	// verify even when this is false. SEV-SNP documents are not affected.
 	RequireTinfoilTDXQuote bool
 
 	// Artifacts selects how the runtime and platform artifacts are trusted.

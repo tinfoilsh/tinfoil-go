@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
+	"strings"
 	"testing"
 	"time"
 
@@ -123,7 +124,7 @@ func TestTinfoilQuoteRejections(t *testing.T) {
 		{"endorsement expired", c.endorsement(), with(c.revocationList(), "next_update", testExpiresAt.Unix()+1), testExpiresAt, "endorsement is outside its validity window"},
 		{"list not yet valid", c.endorsement(), with(c.revocationList(), "issued_at", testIssuedAt.Add(tinfoilFutureSkew).Unix()+1), testIssuedAt, "revocation list is outside its validity window"},
 		{"key revoked", c.endorsement(), c.revocationList(other.keyID(), c.keyID()), testIssuedAt, "revoked"},
-		{"revoked key in another spelling", c.endorsement(), c.revocationList("AB"), testIssuedAt, "revoked key"},
+		{"revoked key in another spelling", c.endorsement(), c.revocationList(strings.ToUpper(c.keyID())), testIssuedAt, "revoked key"},
 		{"endorsed for another machine", with(c.endorsement(), "platform_id", "ffffffffffffffffffffffffffffffff"), c.revocationList(), testIssuedAt, "another machine"},
 		{"endorsed at a lower TCB status", with(c.endorsement(), "tcb", map[string]any{"status": "OutOfDate", "advisory_ids": []string{}, "cpu_svn": "00", "isv_svn": 1}), c.revocationList(), testIssuedAt, "TCB status"},
 		{"another method", with(c.endorsement(), "method", "none"), c.revocationList(), testIssuedAt, "method"},
