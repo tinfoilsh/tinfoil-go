@@ -40,9 +40,13 @@ type Quote struct {
 	// tcbEvaluationDataNumber is the minimum tcbEvaluationDataNumber
 	// observed in the verified Intel collateral.
 	tcbEvaluationDataNumber int
+	tinfoilQuoted           bool
 
 	quote *tdxpb.QuoteV4
 }
+
+// TinfoilQuoted reports whether a Tinfoil quote of the same body was verified.
+func (q *Quote) TinfoilQuoted() bool { return q.tinfoilQuoted }
 
 // Identity is the authenticated machines-map lookup key (PPID, lowercase hex).
 func (q *Quote) Identity() string { return q.identity }
@@ -61,6 +65,9 @@ type Evidence struct {
 	Quote []byte
 	// PCS holds the captured Intel PCS responses, replayed instead of fetched.
 	PCS []collateral.PCSResponse
+	// TinfoilQuote is verified when present, and then needs TinfoilRevocations.
+	TinfoilQuote       *collateral.TinfoilTDXQuote
+	TinfoilRevocations *collateral.TinfoilTDXRevocations
 }
 
 // Authenticate verifies the quote's signature chain up to the pinned Intel
@@ -157,6 +164,22 @@ func Authenticate(ev Evidence, now time.Time, opts *Options) (result *Quote, err
 	if len(mrtd) != size || len(rtmrs[0]) != size || len(rtmrs[1]) != size || len(rtmrs[2]) != size || len(rtmrs[3]) != size {
 		return nil, fmt.Errorf("TDX quote measurement registers must each be %d bytes", size)
 	}
+	expiresAt := validity.Earliest(certExpiresAt, inner.expiresAt, recorder.expiresAt)
+	if ev.TinfoilQuote != nil {
+		root, err := embeddedTinfoilRoot()
+		if err != nil {
+			return nil, err
+		}
+		signedBody, err := tdxabi.TdQuoteBodyToAbiBytes(body)
+		if err != nil {
+			return nil, fmt.Errorf("encoding TDX quote body: %w", err)
+		}
+		tinfoilExpiresAt, err := verifyTinfoilQuote(root, signedBody, identity, ev.TinfoilQuote, ev.TinfoilRevocations, now)
+		if err != nil {
+			return nil, fmt.Errorf("verifying Tinfoil quote: %w", err)
+		}
+		expiresAt = validity.Earliest(expiresAt, tinfoilExpiresAt)
+	}
 	return &Quote{
 		identity: identity,
 		Measurement: measurement.TDX{
@@ -167,7 +190,8 @@ func Authenticate(ev Evidence, now time.Time, opts *Options) (result *Quote, err
 			RTMR3: measurement.Register(rtmrs[3]),
 		},
 		tcbEvaluationDataNumber: tcbEvaluationDataNumber,
-		ExpiresAt:               validity.Earliest(certExpiresAt, inner.expiresAt, recorder.expiresAt),
+		tinfoilQuoted:           ev.TinfoilQuote != nil,
+		ExpiresAt:               expiresAt,
 		quote:                   quote,
 	}, nil
 }

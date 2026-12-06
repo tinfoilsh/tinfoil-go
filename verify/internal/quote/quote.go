@@ -50,6 +50,9 @@ func (q *Authenticated) Platform() string { return q.platform }
 // Identity is the authenticated machine identifier (SEV CHIP_ID / TDX PPID), lowercase hex.
 func (q *Authenticated) Identity() string { return q.identity }
 
+// TinfoilQuoted reports whether a Tinfoil quote of a TDX quote's body was verified.
+func (q *Authenticated) TinfoilQuoted() bool { return q.tdx != nil && q.tdx.TinfoilQuoted() }
+
 // AssembledPolicy is the complete expected state of a quote, fully
 // resolved before validation runs. It captures the quote it was assembled
 // for, so it cannot be applied to any other quote.
@@ -187,7 +190,12 @@ func Authenticate(ev document.CPUEvidence, en collateral.CPUEndorsements, now ti
 		if en.IntelPCS == nil {
 			return nil, fmt.Errorf("no intel-pcs endorsement collateral for the cpu")
 		}
-		q, err := tdx.Authenticate(tdx.Evidence{Quote: ev.Report, PCS: en.IntelPCS.Responses}, now, opts.tdxOptions())
+		q, err := tdx.Authenticate(tdx.Evidence{
+			Quote:              ev.Report,
+			PCS:                en.IntelPCS.Responses,
+			TinfoilQuote:       en.TinfoilTDXQuote,
+			TinfoilRevocations: en.TinfoilTDXRevocations,
+		}, now, opts.tdxOptions())
 		if err != nil {
 			return nil, err
 		}
