@@ -43,10 +43,10 @@ import (
 // instant from the caller instead. So the same document is accepted today and
 // rejected once its witnesses go stale.
 type Verifier struct {
-	embedded               embeddedReferences
-	pinnedRegisters        measurement.Expected
-	freshnessMaxAge        time.Duration
-	requireTinfoilTDXQuote bool
+	embedded        embeddedReferences
+	pinnedRegisters measurement.Expected
+	freshnessMaxAge time.Duration
+	requireTinfoil  bool
 
 	configAuthorizer func(collateral.ConfigEndorsement) error
 
@@ -313,7 +313,7 @@ func (v *Verifier) verifyV3(docBytes, nonce []byte, pin Pin, now time.Time, step
 	if err != nil {
 		return nil, LayerQuote, err
 	}
-	if v.requireTinfoilTDXQuote && authenticated.Platform() == policy.PlatformTDX && !authenticated.TinfoilQuoted() {
+	if v.requireTinfoil && authenticated.Platform() == policy.PlatformTDX && !authenticated.TinfoilQuoted() {
 		return nil, LayerQuote, fmt.Errorf("no tinfoil-tdx-quote endorsement collateral for the cpu")
 	}
 	steps.passed(LayerQuote)

@@ -25,10 +25,9 @@ type Policy struct {
 	// negative age is invalid.
 	FreshnessMaxAge time.Duration
 
-	// RequireTinfoilTDXQuote rejects a TDX enclave whose document carries no
-	// Tinfoil quote: a second signature over the TDX quote body, made with
-	// ML-DSA-87 by a quoting enclave that Tinfoil endorsed for the machine. A
-	// Tinfoil quote that a document carries is verified whatever this is.
+	// RequireTinfoilTDXQuote rejects a TDX document without a Tinfoil quote, a
+	// second signature over its TDX quote body. One that is present must
+	// verify whatever this is. SEV-SNP documents are not affected.
 	RequireTinfoilTDXQuote bool
 
 	// Artifacts selects how the runtime and platform artifacts are trusted.
@@ -54,7 +53,7 @@ func (v *Verifier) apply(policy Policy) error {
 	if policy.FreshnessMaxAge > 0 {
 		v.freshnessMaxAge = policy.FreshnessMaxAge
 	}
-	v.requireTinfoilTDXQuote = policy.RequireTinfoilTDXQuote
+	v.requireTinfoil = policy.RequireTinfoilTDXQuote
 	return v.applyArtifactTrust(policy.Artifacts)
 }
 

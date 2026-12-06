@@ -165,6 +165,7 @@ func Authenticate(ev Evidence, now time.Time, opts *Options) (result *Quote, err
 		return nil, fmt.Errorf("TDX quote measurement registers must each be %d bytes", size)
 	}
 	expiresAt := validity.Earliest(certExpiresAt, inner.expiresAt, recorder.expiresAt)
+	tinfoilQuoted := false
 	if ev.TinfoilQuote != nil {
 		root, err := embeddedTinfoilRoot()
 		if err != nil {
@@ -179,6 +180,7 @@ func Authenticate(ev Evidence, now time.Time, opts *Options) (result *Quote, err
 			return nil, fmt.Errorf("verifying Tinfoil quote: %w", err)
 		}
 		expiresAt = validity.Earliest(expiresAt, tinfoilExpiresAt)
+		tinfoilQuoted = true
 	}
 	return &Quote{
 		identity: identity,
@@ -190,7 +192,7 @@ func Authenticate(ev Evidence, now time.Time, opts *Options) (result *Quote, err
 			RTMR3: measurement.Register(rtmrs[3]),
 		},
 		tcbEvaluationDataNumber: tcbEvaluationDataNumber,
-		tinfoilQuoted:           ev.TinfoilQuote != nil,
+		tinfoilQuoted:           tinfoilQuoted,
 		ExpiresAt:               expiresAt,
 		quote:                   quote,
 	}, nil
