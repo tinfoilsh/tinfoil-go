@@ -24,6 +24,10 @@ type BuildInput struct {
 	Collateral []collateral.Entry
 	// CollateralFormat selects the verification policy; empty means legacy.
 	CollateralFormat string
+	// QuoteCollateral returns collateral made for the quote of reportData,
+	// such as a second signature over its body, to carry after Collateral.
+	// Nil adds none.
+	QuoteCollateral func(reportData [64]byte) ([]collateral.Entry, error)
 }
 
 // QuoteGenerator obtains a hardware quote whose REPORT_DATA is reportData,
@@ -72,7 +76,18 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	if len(report) == 0 {
 		return nil, fmt.Errorf("quote generator returned an empty report")
 	}
-	docBytes, err := sections.assemble(nonce, format, report, in.Collateral, in.CollateralFormat)
+	entries := in.Collateral
+	if in.QuoteCollateral != nil {
+		made, err := in.QuoteCollateral(sections.reportData)
+		if err != nil {
+			return nil, err
+		}
+		entries = append(slices.Clone(entries), made...)
+		if _, err := decodeCollateral(in.CollateralFormat, entries); err != nil {
+			return nil, fmt.Errorf("quote collateral: %w", err)
+		}
+	}
+	docBytes, err := sections.assemble(nonce, format, report, entries, in.CollateralFormat)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}

@@ -155,6 +155,39 @@ func TestBuildPassesThroughQuoteErrors(t *testing.T) {
 	require.ErrorIs(t, err, ErrInvalidInput)
 }
 
+func TestBuildCarriesQuoteCollateral(t *testing.T) {
+	nonce := testNonce()
+	pcs := collateral.Entry{ID: "pcs", Role: collateral.RoleEndorsement, Format: collateral.IntelPCSV1Format, Subjects: []string{collateral.SubjectCPU}, Data: jsontext.Value(`{"responses":[]}`)}
+	second := collateral.Entry{ID: "second", Role: collateral.RoleEndorsement, Format: collateral.TinfoilTDXQuoteV1Format, Subjects: []string{collateral.SubjectCPU}, Data: jsontext.Value(`{"signature_base64":"AQ==","endorsement":{"statement_base64":"Ag==","signature_base64":"Aw=="}}`)}
+	var signed, asked [64]byte
+	in := BuildInput{Nonce: nonce, Collateral: []collateral.Entry{pcs}, QuoteCollateral: func(reportData [64]byte) ([]collateral.Entry, error) {
+		asked = reportData
+		return []collateral.Entry{second}, nil
+	}}
+	docBytes, err := Build(in, fakeQuote(TDXQuoteV1Format, []byte("quote"), &signed))
+	require.NoError(t, err)
+	assert.Equal(t, signed, asked, "the collateral is made for the REPORT_DATA that the quote signs")
+	assert.Len(t, in.Collateral, 1, "the caller's entries are left alone")
+
+	doc, err := Parse(docBytes, nonce)
+	require.NoError(t, err)
+	endorsements := doc.CPUEndorsements()
+	assert.NotNil(t, endorsements.IntelPCS)
+	assert.Equal(t, &collateral.TinfoilTDXQuote{Signature: []byte{1}, EndorsementStatement: []byte{2}, EndorsementSignature: []byte{3}}, endorsements.TinfoilTDXQuote)
+
+	unknownMember := second
+	unknownMember.Data = jsontext.Value(`{"signature_base64":"AQ==","public_key_base64":"AQ==","endorsement":{"statement_base64":"Ag==","signature_base64":"Aw=="}}`)
+	in.QuoteCollateral = func([64]byte) ([]collateral.Entry, error) { return []collateral.Entry{unknownMember}, nil }
+	_, err = Build(in, fakeQuote(TDXQuoteV1Format, []byte("quote"), nil))
+	require.ErrorContains(t, err, `parsing tinfoil-tdx-quote collateral entry "second"`)
+	assert.NotErrorIs(t, err, ErrInvalidInput, "made collateral is not the caller's input mistake")
+
+	unavailable := errors.New("no second quote")
+	in.QuoteCollateral = func([64]byte) ([]collateral.Entry, error) { return nil, unavailable }
+	_, err = Build(in, fakeQuote(TDXQuoteV1Format, []byte("quote"), nil))
+	assert.ErrorIs(t, err, unavailable)
+}
+
 func TestBuildCopiesTheNonce(t *testing.T) {
 	nonce := testNonce()
 	want := bytes.Clone(nonce)
