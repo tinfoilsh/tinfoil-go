@@ -137,6 +137,7 @@ func (c *tinfoilChain) verify(t *testing.T, endorsement, list map[string]any, no
 func TestTinfoilQuoteRejections(t *testing.T) {
 	c := newTinfoilChain(t)
 	require.NoError(t, c.verify(t, c.endorsement(), c.revocationList(), testIssuedAt))
+	require.NoError(t, c.verify(t, c.endorsement(), c.revocationList(), testIssuedAt.Add(-tinfoilFutureSkew)), "a clock slightly behind the issuer's")
 
 	with := func(base map[string]any, name string, value any) map[string]any {
 		changed := map[string]any{name: value}
@@ -155,15 +156,16 @@ func TestTinfoilQuoteRejections(t *testing.T) {
 		now         time.Time
 		wantError   string
 	}{
-		{"endorsement not yet valid", c.endorsement(), c.revocationList(), testIssuedAt.Add(-time.Second), "endorsement is outside its validity window"},
+		{"endorsement not yet valid", c.endorsement(), c.revocationList(), testIssuedAt.Add(-tinfoilFutureSkew - time.Second), "endorsement is outside its validity window"},
 		{"endorsement expired", c.endorsement(), with(c.revocationList(), "next_update", testExpiresAt.Unix()+1), testExpiresAt, "endorsement is outside its validity window"},
-		{"list not yet valid", c.endorsement(), with(c.revocationList(), "issued_at", testIssuedAt.Unix()+1), testIssuedAt, "revocation list is outside its validity window"},
+		{"list not yet valid", c.endorsement(), with(c.revocationList(), "issued_at", testIssuedAt.Add(tinfoilFutureSkew).Unix()+1), testIssuedAt, "revocation list is outside its validity window"},
 		{"key revoked", c.endorsement(), c.revocationList(other.keyID(), c.keyID()), testIssuedAt, "revoked"},
 		{"revoked key in another spelling", c.endorsement(), c.revocationList("AB"), testIssuedAt, "revoked key"},
 		{"endorsed for another machine", with(c.endorsement(), "platform_id", "ffffffffffffffffffffffffffffffff"), c.revocationList(), testIssuedAt, "another machine"},
 		{"endorsed at a lower TCB status", with(c.endorsement(), "tcb", map[string]any{"status": "OutOfDate", "advisory_ids": []string{}, "cpu_svn": "00", "isv_svn": 1}), c.revocationList(), testIssuedAt, "TCB status"},
 		{"another method", with(c.endorsement(), "method", "none"), c.revocationList(), testIssuedAt, "method"},
 		{"another version", with(c.endorsement(), "version", 2), c.revocationList(), testIssuedAt, "endorsement version"},
+		{"another algorithm", with(c.endorsement(), "algorithm", "ML-DSA-65"), c.revocationList(), testIssuedAt, "endorsement algorithm"},
 		{"another key endorsed", with(c.endorsement(), "public_key", base64.StdEncoding.EncodeToString(other.enclave.PublicKey().Bytes())), c.revocationList(), testIssuedAt, "quote signature"},
 		{"unknown endorsement member", with(c.endorsement(), "note", "x"), c.revocationList(), testIssuedAt, "parsing endorsement"},
 		{"unknown list member", c.endorsement(), with(c.revocationList(), "note", "x"), testIssuedAt, "parsing revocation list"},
@@ -185,6 +187,11 @@ func TestTinfoilQuoteRejections(t *testing.T) {
 		EndorsementSignature: sign(t, other.root, statement, tinfoilEndorsementContext),
 	}
 	revocations := &collateral.TinfoilTDXRevocations{List: listBytes, Signature: sign(t, c.root, listBytes, tinfoilRevocationContext)}
+	_, err = verifyTinfoilQuote(c.root.PublicKey(), c.body, testIdentity, quote, revocations, testIssuedAt)
+	assert.ErrorContains(t, err, "endorsement signature")
+
+	// A root signature made for another kind of statement.
+	quote.EndorsementSignature = sign(t, c.root, statement, tinfoilRevocationContext)
 	_, err = verifyTinfoilQuote(c.root.PublicKey(), c.body, testIdentity, quote, revocations, testIssuedAt)
 	assert.ErrorContains(t, err, "endorsement signature")
 

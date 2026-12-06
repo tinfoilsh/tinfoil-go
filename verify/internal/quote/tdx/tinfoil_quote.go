@@ -42,6 +42,9 @@ const (
 	tinfoilMethod    = "sgx-everifyreport2"
 	tinfoilTCBStatus = "UpToDate"
 	tinfoilKeyIDSize = sha256.Size
+	// tinfoilFutureSkew accepts a statement issued this far ahead of the
+	// verifier's clock.
+	tinfoilFutureSkew = 5 * time.Minute
 )
 
 //go:embed tinfoil_root.b64
@@ -108,7 +111,7 @@ func verifyTinfoilQuote(root *mldsa.PublicKey, body []byte, identity string, quo
 		return time.Time{}, fmt.Errorf("endorsement is for another machine")
 	}
 	expiresAt := time.Unix(endorsement.ExpiresAt, 0)
-	if now.Before(time.Unix(endorsement.IssuedAt, 0)) || !now.Before(expiresAt) {
+	if now.Add(tinfoilFutureSkew).Before(time.Unix(endorsement.IssuedAt, 0)) || !now.Before(expiresAt) {
 		return time.Time{}, fmt.Errorf("endorsement is outside its validity window")
 	}
 
@@ -139,7 +142,7 @@ func verifyTinfoilQuote(root *mldsa.PublicKey, body []byte, identity string, quo
 		return time.Time{}, fmt.Errorf("unsupported revocation list version %d", list.Version)
 	}
 	nextUpdate := time.Unix(list.NextUpdate, 0)
-	if now.Before(time.Unix(list.IssuedAt, 0)) || !now.Before(nextUpdate) {
+	if now.Add(tinfoilFutureSkew).Before(time.Unix(list.IssuedAt, 0)) || !now.Before(nextUpdate) {
 		return time.Time{}, fmt.Errorf("revocation list is outside its validity window")
 	}
 	// A key ID in another spelling would never match, so the list must name
