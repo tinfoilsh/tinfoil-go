@@ -162,7 +162,8 @@ func TestBuildCarriesQuoteCollateral(t *testing.T) {
 	var signed, asked [64]byte
 	var quoted []byte
 	in := BuildInput{Nonce: nonce, Collateral: []collateral.Entry{pcs}, QuoteCollateral: func(reportData [64]byte, report []byte) ([]collateral.Entry, error) {
-		asked, quoted = reportData, report
+		asked, quoted = reportData, bytes.Clone(report)
+		report[0] ^= 0xff
 		return []collateral.Entry{second}, nil
 	}}
 	docBytes, err := Build(in, fakeQuote(TDXQuoteV1Format, []byte("quote"), &signed))
@@ -173,6 +174,7 @@ func TestBuildCarriesQuoteCollateral(t *testing.T) {
 
 	doc, err := Parse(docBytes, nonce)
 	require.NoError(t, err)
+	assert.Equal(t, []byte("quote"), doc.CPUEvidence().Report, "the hook cannot change the quote")
 	endorsements := doc.CPUEndorsements()
 	assert.NotNil(t, endorsements.IntelPCS)
 	assert.Equal(t, &collateral.TinfoilTDXQuote{Signature: []byte{1}, EndorsementStatement: []byte{2}, EndorsementSignature: []byte{3}}, endorsements.TinfoilTDXQuote)

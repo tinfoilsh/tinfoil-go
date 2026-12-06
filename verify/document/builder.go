@@ -43,8 +43,9 @@ type QuoteGenerator func(reportData [64]byte) (format string, report []byte, err
 // and Build derives every other field itself, so it never yields a document
 // Parse would reject. Invalid input wraps ErrInvalidInput. A failure of
 // generateQuote, including evidence of an unknown format or an empty report,
-// is not marked: it is returned unchanged. Build keeps no state and is safe
-// for concurrent use.
+// is not marked: it is returned unchanged. Neither is a failure of
+// in.QuoteCollateral or of the entries it returns, which are checked after
+// the quote is generated. Build keeps no state and is safe for concurrent use.
 func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	if generateQuote == nil {
 		return nil, fmt.Errorf("%w: a quote generator is required", ErrInvalidInput)
@@ -78,12 +79,15 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	}
 	entries := in.Collateral
 	if in.QuoteCollateral != nil {
-		made, err := in.QuoteCollateral(sections.reportData, report)
+		made, err := in.QuoteCollateral(sections.reportData, slices.Clone(report))
 		if err != nil {
 			return nil, err
 		}
 		entries = append(slices.Clone(entries), made...)
 		if _, err := decodeCollateral(in.CollateralFormat, entries); err != nil {
+			return nil, fmt.Errorf("quote collateral: %w", err)
+		}
+		if _, err := json.Marshal(made); err != nil {
 			return nil, fmt.Errorf("quote collateral: %w", err)
 		}
 	}
