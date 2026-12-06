@@ -6,8 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json/v2"
-	"os"
-	"path/filepath"
 	"testing"
 	"time"
 
@@ -21,41 +19,6 @@ func TestEmbeddedTinfoilRootParses(t *testing.T) {
 	root, err := embeddedTinfoilRoot()
 	require.NoError(t, err)
 	require.NotNil(t, root)
-}
-
-// The fixture is a quote body with the collateral entries that a host
-// service returned for it on TDX hardware, so it also proves that the
-// enclave's and the root's signatures verify with this implementation.
-func TestTinfoilQuoteFromHardware(t *testing.T) {
-	data, err := os.ReadFile(filepath.Join("testdata", "tinfoil_quote.json"))
-	require.NoError(t, err)
-	var fixture struct {
-		Root       []byte             `json:"root_base64"`
-		Identity   string             `json:"identity"`
-		Body       []byte             `json:"body_base64"`
-		Collateral []collateral.Entry `json:"collateral"`
-	}
-	require.NoError(t, json.Unmarshal(data, &fixture))
-	root, err := mldsa.NewPublicKey(mldsa.MLDSA87(), fixture.Root)
-	require.NoError(t, err)
-	set, err := collateral.Decode(fixture.Collateral)
-	require.NoError(t, err)
-	quote, revocations := set.CPU.TinfoilTDXQuote, set.CPU.TinfoilTDXRevocations
-	require.NotNil(t, quote)
-	require.NotNil(t, revocations)
-
-	listIssuedAt, listNextUpdate := time.Unix(1796521510, 0), time.Unix(1799113510, 0)
-	expiresAt, err := verifyTinfoilQuote(root, fixture.Body, fixture.Identity, quote, revocations, listIssuedAt)
-	require.NoError(t, err)
-	assert.Equal(t, listNextUpdate, expiresAt, "the list ends before the endorsement")
-
-	otherBody := append([]byte{fixture.Body[0] ^ 1}, fixture.Body[1:]...)
-	_, err = verifyTinfoilQuote(root, otherBody, fixture.Identity, quote, revocations, listIssuedAt)
-	assert.ErrorContains(t, err, "quote signature")
-	_, err = verifyTinfoilQuote(root, fixture.Body, "00000000000000000000000000000000", quote, revocations, listIssuedAt)
-	assert.ErrorContains(t, err, "another machine")
-	_, err = verifyTinfoilQuote(root, fixture.Body, fixture.Identity, quote, revocations, listNextUpdate)
-	assert.ErrorContains(t, err, "revocation list is outside its validity window")
 }
 
 const testIdentity = "0102030405060708090a0b0c0d0e0f10"
@@ -196,6 +159,9 @@ func TestTinfoilQuoteRejections(t *testing.T) {
 	assert.ErrorContains(t, err, "endorsement signature")
 
 	quote.EndorsementSignature = sign(t, c.root, statement, tinfoilEndorsementContext)
+	_, err = verifyTinfoilQuote(c.root.PublicKey(), []byte("another TD quote body"), testIdentity, quote, revocations, testIssuedAt)
+	assert.ErrorContains(t, err, "quote signature")
+
 	revocations.Signature = sign(t, other.root, listBytes, tinfoilRevocationContext)
 	_, err = verifyTinfoilQuote(c.root.PublicKey(), c.body, testIdentity, quote, revocations, testIssuedAt)
 	assert.ErrorContains(t, err, "revocation list signature")

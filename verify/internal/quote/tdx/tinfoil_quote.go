@@ -19,10 +19,9 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/verify/internal/validity"
 )
 
-// A Tinfoil quote is an ML-DSA-87 signature over the TD quote body that
-// Intel's quote signs. A quoting enclave on the same machine makes it after
-// checking the TD report, with a key that the Tinfoil root endorsed for that
-// machine.
+// A Tinfoil quote is an ML-DSA-87 signature over the TD quote body, made by a
+// quoting enclave on the same machine with a key that the Tinfoil root
+// endorsed for that machine.
 const (
 	tinfoilQuoteContext       = "tinfoil-tdx-quote-v1"
 	tinfoilEndorsementContext = "tinfoil-pq-endorsement-v1"
