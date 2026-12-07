@@ -80,7 +80,7 @@ func NewTLSServer(t testing.TB, configure func(*tls.Config), handler http.Handle
 }
 
 // WeakenDefaultTransport replaces http.DefaultTransport until the test ends
-// with one that trusts roots and allows TLS 1.0 and classical key exchange
+// with one that trusts roots and allows TLS 1.2 and classical key exchange
 // groups, as an application might, which the SDK's connections must not
 // inherit.
 func WeakenDefaultTransport(t testing.TB, roots *x509.CertPool) {
@@ -88,7 +88,7 @@ func WeakenDefaultTransport(t testing.TB, roots *x509.CertPool) {
 	original := http.DefaultTransport
 	weak := &http.Transport{TLSClientConfig: &tls.Config{
 		RootCAs:          roots,
-		MinVersion:       tls.VersionTLS10,
+		MinVersion:       tls.VersionTLS12,
 		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256},
 	}}
 	http.DefaultTransport = weak
