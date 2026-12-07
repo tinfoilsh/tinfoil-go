@@ -34,6 +34,10 @@ type ehbpMode struct{ next http.RoundTripper }
 
 func (ehbpMode) validateRequest(req *http.Request) error { return CheckEHBP(req) }
 
+// closeIdleConnections closes the idle connections of next, which every
+// verification's round tripper sends over.
+func (m ehbpMode) closeIdleConnections() { closeIdleConnections(m.next) }
+
 func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, error) {
 	key, ok := v.HPKEPublicKey()
 	if !ok {

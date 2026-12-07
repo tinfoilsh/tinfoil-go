@@ -178,6 +178,7 @@ func NewTransport(c Config) (*Transport, error) {
 		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, c.BaseURL, rt) }}).get
 	}
 	return &Transport{
+		rt:      rt,
 		catalog: catalog,
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
@@ -201,6 +202,8 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 // Transport seals each request to a verified replica of the model it names.
 // Cache prefixes keep conversations on the same replica across requests.
 type Transport struct {
+	// rt carries the catalog and the replicas' sealed requests.
+	rt       http.RoundTripper
 	build    func(replica) (*verifiedReplicaTransport, error)
 	catalog  func(context.Context) (Catalog, error)
 	policy   gatewayPolicy
@@ -397,6 +400,12 @@ func (t *verifiedReplicaTransport) RoundTrip(req *http.Request) (*http.Response,
 
 func (t *verifiedReplicaTransport) CloseIdleConnections() {
 	closeIdleConnections(t.transport)
+}
+
+// CloseIdleConnections closes the idle connections to the gateway, which the
+// catalog and every replica share.
+func (t *Transport) CloseIdleConnections() {
+	closeIdleConnections(t.rt)
 }
 
 func (t *Transport) reroutedHost(prefix string) string {

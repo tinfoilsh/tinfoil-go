@@ -99,6 +99,7 @@ func TestNewTransportHandshakes(t *testing.T) {
 func TestReplaceTransportForTesting(t *testing.T) {
 	stub := roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, errors.New("stub") })
 	restore := tlspolicy.ReplaceTransportForTesting(stub)
+	t.Cleanup(restore)
 	_, err := tlspolicy.NewTransport().RoundTrip(nil)
 	require.EqualError(t, err, "stub")
 	restore()

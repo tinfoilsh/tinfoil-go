@@ -23,10 +23,13 @@ import (
 // handshake with a server that doesn't support TLS 1.3 or any of these groups
 // fails with an ErrNetwork error. The SDK sets this on the transports that it builds and
 // changes nothing process-wide: its connections take the proxy, dialer,
-// connection-pool and root certificate settings of http.DefaultTransport,
-// when it is an *http.Transport, and net/http's defaults otherwise, but no
-// other TLS setting, and they don't go through http.DefaultClient's
-// transport. An AttestationFetcher or RouterAttestationFetcher of your own,
+// connection-pool and root certificate settings of http.DefaultTransport, and
+// pinned connections also its certificate verification callbacks (see TLS),
+// but no other TLS setting, and they don't go through http.DefaultClient's
+// transport. When http.DefaultTransport isn't an *http.Transport, its
+// settings can't be read: the attestation fetch, router discovery, relays,
+// the catalog and EHBP requests then use net/http's defaults, and TLS is an
+// ErrConfiguration error. An AttestationFetcher or RouterAttestationFetcher of your own,
 // and a transport that NewCacheSecretTransport wraps, open their own
 // connections under their own TLS settings.
 type Transport interface {
