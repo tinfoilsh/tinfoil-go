@@ -17,6 +17,7 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
+	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
@@ -48,8 +49,17 @@ type Catalog map[string]CatalogEntry
 // fetch or read the catalog as a network error, except that a request or read
 // that stops because ctx ended returns its error with no category, matching
 // ctx.Err() with errors.Is. A failure that came first, or its own 10-second
-// limit, is a network error.
+// limit, is a network error. It connects over a transport from
+// tlspolicy.NewTransport, which it closes when it returns.
 func FetchCatalog(ctx context.Context, gatewayURL string) (Catalog, error) {
+	rt := tlspolicy.NewTransport()
+	defer closeIdleConnections(rt)
+	return fetchCatalog(ctx, gatewayURL, rt)
+}
+
+// fetchCatalog is FetchCatalog over rt, a transport from
+// tlspolicy.NewTransport, which a gateway shares with its replicas.
+func fetchCatalog(ctx context.Context, gatewayURL string, rt http.RoundTripper) (Catalog, error) {
 	target, err := url.JoinPath(gatewayURL, catalogPath)
 	if err != nil {
 		return nil, errs.Configuration(err)
@@ -58,7 +68,7 @@ func FetchCatalog(ctx context.Context, gatewayURL string) (Catalog, error) {
 	if err != nil {
 		return nil, errs.Configuration(err)
 	}
-	resp, err := (&http.Client{Timeout: catalogFetchTimeout, CheckRedirect: fetch.RefuseInsecureRedirects}).Do(req)
+	resp, err := (&http.Client{Transport: rt, Timeout: catalogFetchTimeout, CheckRedirect: fetch.RefuseInsecureRedirects}).Do(req)
 	if err != nil {
 		return nil, errs.Interrupted(ctx, err)
 	}

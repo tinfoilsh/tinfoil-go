@@ -36,9 +36,7 @@ var newTLS = transport.TLS
 // setDefaultClient sends every direct fetch through rt for the duration of t.
 func setDefaultClient(t *testing.T, rt roundTripFunc) {
 	t.Helper()
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
-	http.DefaultClient = &http.Client{Transport: rt}
+	testutil.UseSDKTransport(t, rt)
 }
 
 // refuseDirectFetches fails the test if anything is fetched directly. A

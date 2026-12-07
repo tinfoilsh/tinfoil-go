@@ -22,7 +22,9 @@ type Catalog = gateway.Catalog
 // because ctx ended, the error matches ctx.Err() with errors.Is, possibly
 // wrapped, as net/http wraps it in a *url.Error. A failure that came before
 // the caller cancelled keeps its category. A host that doesn't form a valid
-// URL is an ErrConfiguration error, even when ctx is done.
+// URL is an ErrConfiguration error, even when ctx is done. The fetch
+// connects under the SDK's TLS policy (see Transport), so a gateway without
+// TLS 1.3 and a hybrid key exchange fails it with an ErrNetwork error.
 func FetchCatalog(ctx context.Context, host string) (Catalog, error) {
 	return gateway.FetchCatalog(ctx, "https://"+host)
 }

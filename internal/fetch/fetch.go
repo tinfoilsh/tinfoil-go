@@ -15,6 +15,7 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
+	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
@@ -50,7 +51,9 @@ func Relayed(ctx context.Context, relayURL, host string, nonce []byte) ([]byte, 
 // after 30 seconds, whichever comes first, and reports failures as network
 // errors, except that a request or read that stops because ctx ended returns
 // its error with no category, matching ctx.Err() with errors.Is. A failure
-// that came first, or its own 30-second limit, is a network error.
+// that came first, or its own 30-second limit, is a network error. It
+// connects over a transport from tlspolicy.NewTransport, so a server without
+// TLS 1.3 and a hybrid key exchange fails the handshake, a network error.
 func Get(ctx context.Context, target string, limit int, what string) ([]byte, error) {
 	body, _, err := GetWithHeader(ctx, target, limit, what)
 	return body, err
@@ -67,28 +70,20 @@ func GetWithHeader(ctx context.Context, target string, limit int, what string) (
 	}
 	req.Header.Set(sdkNameHeader, sdkinfo.Name)
 	req.Header.Set(sdkVersionHeader, sdkinfo.Version())
-	// Copy http.DefaultClient so an application's process-wide settings (its
-	// transport, proxy or timeout) still apply, while the CheckRedirect below
-	// leaves the shared client untouched.
+	// Copy http.DefaultClient so that an application's timeout still applies,
+	// while the changes below leave the shared client untouched.
 	client := *http.DefaultClient
 	// Send no cookies: these requests carry the SDK's identity and nothing
 	// that identifies the caller, even when the application installed a
 	// cookie jar on http.DefaultClient and the relay shares its origin.
 	client.Jar = nil
-	// A nil Transport means http.DefaultTransport; resolve it so it can be
-	// cloned below.
-	if client.Transport == nil {
-		client.Transport = http.DefaultTransport
-	}
-	// Use a private connection pool. A pooled connection, possibly opened by
-	// other traffic on the shared transport, may still reach a draining replica
-	// after a cutover. A transport that is not an *http.Transport cannot be
-	// cloned and keeps its own pooling.
-	if transport, ok := client.Transport.(*http.Transport); ok {
-		transport = transport.Clone()
-		defer transport.CloseIdleConnections()
-		client.Transport = transport
-	}
+	// Connect with the SDK's TLS policy, whatever transport the application
+	// set on http.DefaultClient or http.DefaultTransport; the proxy and roots
+	// of http.DefaultTransport still apply. The transport is private, so its
+	// connection pool is too: a pooled connection, possibly opened by other
+	// traffic, may still reach a draining replica after a cutover.
+	client.Transport = tlspolicy.NewTransport()
+	defer closeIdleConnections(client.Transport)
 	client.CheckRedirect = RefuseInsecureRedirects
 	resp, err := client.Do(req)
 	if err != nil {
@@ -108,6 +103,12 @@ func GetWithHeader(ctx context.Context, target string, limit int, what string) (
 		return nil, nil, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
 	}
 	return body, resp.Header, nil
+}
+
+func closeIdleConnections(rt http.RoundTripper) {
+	if closer, ok := rt.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 }
 
 // RefuseInsecureRedirects is an http.Client CheckRedirect that refuses a

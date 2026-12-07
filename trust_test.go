@@ -77,6 +77,7 @@ func TestAuthorizerErrorLosesItsCategory(t *testing.T) {
 // Each variant's own requirements fail before any network I/O, and so does a
 // value that the verifier rejects.
 func TestInvalidTrustIsAConfigurationError(t *testing.T) {
+	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
@@ -16,6 +17,7 @@ import (
 // transport wait until its request's context ends.
 func hangEveryFetch(t *testing.T) {
 	t.Helper()
+	testutil.SendSDKRequestsToDefaultTransport(t)
 	client, transport := http.DefaultClient, http.DefaultTransport
 	t.Cleanup(func() { http.DefaultClient, http.DefaultTransport = client, transport })
 	hang := roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -98,6 +100,7 @@ func TestFetchHelpersReportTheirOwnTimeoutAsANetworkError(t *testing.T) {
 // A response that arrives before the caller cancels is the server's answer,
 // not an interruption, so an error status stays a network error.
 func TestAnErrorStatusIsNotACancellation(t *testing.T) {
+	testutil.SendSDKRequestsToDefaultTransport(t)
 	client, transport := http.DefaultClient, http.DefaultTransport
 	t.Cleanup(func() { http.DefaultClient, http.DefaultTransport = client, transport })
 	var cancel context.CancelFunc
@@ -121,6 +124,7 @@ func TestAnErrorStatusIsNotACancellation(t *testing.T) {
 // A failure that comes before the caller cancels keeps its category, whether
 // the request fails on its own or reaches the SDK's limit first.
 func TestAFailureBeforeTheCancellationIsANetworkError(t *testing.T) {
+	testutil.SendSDKRequestsToDefaultTransport(t)
 	client, transport := http.DefaultClient, http.DefaultTransport
 	t.Cleanup(func() { http.DefaultClient, http.DefaultTransport = client, transport })
 	refused := errors.New("connection refused")

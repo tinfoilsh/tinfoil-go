@@ -29,6 +29,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
+	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
@@ -165,13 +166,16 @@ func NewTransport(c Config) (*Transport, error) {
 	if err != nil {
 		return nil, errs.Configuration(err)
 	}
+	// One transport, with the SDK's TLS policy, carries the catalog and every
+	// replica's sealed requests to the gateway, so they share its pool.
+	rt := tlspolicy.NewTransport()
 	// The gateway relays attestation under its own URL.
 	relay := func(ctx context.Context, host string, nonce []byte) ([]byte, error) {
 		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
 	}
 	catalog := func(context.Context) (Catalog, error) { return c.Catalog(), nil }
 	if c.Catalog == nil {
-		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return FetchCatalog(ctx, c.BaseURL) }}).get
+		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, c.BaseURL, rt) }}).get
 	}
 	return &Transport{
 		catalog: catalog,
@@ -182,7 +186,7 @@ func NewTransport(c Config) (*Transport, error) {
 			if err != nil {
 				return nil, err
 			}
-			keyed := transport.WithEHBP(nil, e)
+			keyed := transport.WithEHBP(rt, e)
 			return newReplicaTransport(replicaChain(keyed, e.Host(), c.BaseURL), keyed), nil
 		},
 	}, nil

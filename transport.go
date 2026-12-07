@@ -15,6 +15,20 @@ import (
 // TLS or EHBP, passed as a value; a nil Transport selects TLS{}, the stronger
 // transport. A pointer to a variant, or another type that embeds one, is an
 // ErrConfiguration error.
+//
+// With either transport, every TLS connection that the SDK opens, to an
+// enclave, a router, a relay, the gateway, an EHBP proxy or an HTTPS forward
+// proxy, offers only TLS 1.3 and the hybrid post-quantum key exchange groups
+// X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024, in that order. A
+// handshake with a server that doesn't support TLS 1.3 or any of these groups
+// fails with an ErrNetwork error. The SDK sets this on the transports that it builds and
+// changes nothing process-wide: its connections take the proxy, dialer,
+// connection-pool and root certificate settings of http.DefaultTransport,
+// when it is an *http.Transport, and net/http's defaults otherwise, but no
+// other TLS setting, and they don't go through http.DefaultClient's
+// transport. An AttestationFetcher or RouterAttestationFetcher of your own,
+// and a transport that NewCacheSecretTransport wraps, open their own
+// connections under their own TLS settings.
 type Transport interface {
 	transport()
 }
@@ -24,7 +38,9 @@ type Transport interface {
 // takes no URL: requests go to the enclave's own HTTPS origin. Its connections
 // take only the proxy, dialer and connection-pool settings of
 // http.DefaultTransport and the roots and verification callbacks of its TLS
-// config; a custom TLS dialer or TLS key log there is an ErrConfiguration
+// config, and offer only TLS 1.3 and hybrid key exchange groups, as Transport
+// describes. A custom TLS dialer or TLS key log there, or an
+// http.DefaultTransport that isn't an *http.Transport, is an ErrConfiguration
 // error.
 type TLS struct{}
 

@@ -86,9 +86,10 @@ func newTLSBoundRoundTripper(key string) (*TLSBoundRoundTripper, error) {
 
 // pinnedTransport returns a transport whose connections must each present
 // key. It is tlspolicy.FromTransport of dt, which copies only the settings of
-// dt that choose a route or tune the connection pool, so a setting it doesn't
-// copy, including any a later Go release adds, can't skip or weaken the pin,
-// and it adds the caller's certificate checks and the pin. Go then makes
+// dt that choose a route or tune the connection pool and offers only TLS 1.3
+// and hybrid key exchange groups, so a setting it doesn't copy, including any
+// a later Go release adds, can't skip or weaken the pin or the TLS policy, and
+// it adds the caller's certificate checks and the pin. Go then makes
 // every TLS handshake itself and checks the pin in VerifyConnection, on a
 // direct connection or through a proxy's CONNECT tunnel. A TLS dialer or key
 // log is refused rather than dropped, since the caller set it expecting it to

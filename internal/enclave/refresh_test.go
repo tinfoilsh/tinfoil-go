@@ -11,19 +11,18 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
 func TestVerificationFetchStillTimesOut(t *testing.T) {
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
 	synctest.Test(t, func(t *testing.T) {
 		var requests int
-		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		testutil.UseSDKTransport(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			requests++
 			<-req.Context().Done()
 			return nil, req.Context().Err()
-		})}
+		}))
 		start := time.Now()
 		client, err := New(Config{Host: "enclave.example", Pin: verify.Pin{Repo: "org/repo"}})
 		require.NoError(t, err)
@@ -37,14 +36,12 @@ func TestVerificationFetchStillTimesOut(t *testing.T) {
 }
 
 func TestRejectedDocumentIsAttestationError(t *testing.T) {
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
 	synctest.Test(t, func(t *testing.T) {
-		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		testutil.UseSDKTransport(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
 			resp := testResponse()
 			resp.Body = io.NopCloser(strings.NewReader("{}"))
 			return resp, nil
-		})}
+		}))
 		client, err := New(Config{Host: "enclave.example", Pin: verify.Pin{Repo: "org/repo"}})
 		require.NoError(t, err)
 		_, err = client.Verify(nil)

@@ -27,6 +27,10 @@ import (
 // error that FetchAttestation returns is reported as an ErrNetwork error that
 // wraps it, unless it already is an SDK error; that includes ctx.Err() once
 // ctx ends, since the timeout is the SDK's. It may be called concurrently.
+//
+// An AttestationFetcher of your own opens its own connections, so the SDK's
+// TLS policy (see Transport) doesn't apply to them; it carries its own. An
+// AttestationRelay connects under the SDK's policy.
 type AttestationFetcher interface {
 	FetchAttestation(ctx context.Context, host string, nonce []byte) ([]byte, error)
 }
@@ -106,6 +110,10 @@ func (r AttestationRelay) FetchAttestation(ctx context.Context, host string, non
 // ctx ends when the caller's context ends, or after 30 seconds, and discovery
 // stops obtaining candidates 30 seconds after it starts. When the caller's
 // context ends, discovery returns its error rather than fall back.
+//
+// A RouterAttestationFetcher of your own opens its own connections, so the
+// SDK's TLS policy (see Transport) doesn't apply to them; it carries its own.
+// A RouterAttestationRelay connects under the SDK's policy.
 type RouterAttestationFetcher interface {
 	FetchRouterAttestation(ctx context.Context, nonce []byte, exclude []string) (host string, document []byte, err error)
 }

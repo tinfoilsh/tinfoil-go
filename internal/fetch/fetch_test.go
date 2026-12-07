@@ -2,6 +2,8 @@ package fetch
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"io"
 	"net"
@@ -18,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
@@ -29,9 +32,7 @@ func TestFetchReportsSDKIdentity(t *testing.T) {
 		_, _ = io.WriteString(w, responseBody)
 	}))
 	defer server.Close()
-	original := http.DefaultClient
-	http.DefaultClient = server.Client()
-	t.Cleanup(func() { http.DefaultClient = original })
+	trustServer(t, server)
 	host := strings.TrimPrefix(server.URL, "https://")
 	for _, relay := range []bool{false, true} {
 		var body []byte
@@ -127,19 +128,15 @@ func (f fetchTransport) RoundTrip(r *http.Request) (*http.Response, error) { ret
 
 func TestFetchSizeLimitAndRedirects(t *testing.T) {
 	const limit = 32 << 20
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
 	for _, size := range []int{limit, limit + 1} {
 		redirects := 0
-		http.DefaultClient = &http.Client{
-			Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
-				if r.URL.Path != "/redirect" {
-					redirects++
-					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/redirect"}}, Body: http.NoBody}, nil
-				}
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}, nil
-			}),
-		}
+		testutil.UseSDKTransport(t, fetchTransport(func(r *http.Request) (*http.Response, error) {
+			if r.URL.Path != "/redirect" {
+				redirects++
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/redirect"}}, Body: http.NoBody}, nil
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}, nil
+		}))
 		body, err := Document(t.Context(), "enclave.example", testNonce())
 		require.Equal(t, 1, redirects)
 		if size > limit {
@@ -157,14 +154,16 @@ func TestFetchTimeout(t *testing.T) {
 	t.Cleanup(func() { http.DefaultClient = original })
 	for _, timeout := range []time.Duration{0, time.Second} {
 		synctest.Test(t, func(t *testing.T) {
-			http.DefaultClient = &http.Client{Timeout: timeout, Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
+			// The application's timeout applies; its transport doesn't.
+			http.DefaultClient = &http.Client{Timeout: timeout}
+			testutil.UseSDKTransport(t, fetchTransport(func(r *http.Request) (*http.Response, error) {
 				body, writer := io.Pipe()
 				go func() {
 					<-r.Context().Done()
 					writer.CloseWithError(r.Context().Err())
 				}()
 				return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
-			})}
+			}))
 			start := time.Now()
 			_, err := Document(t.Context(), "enclave.example", testNonce())
 			require.ErrorIs(t, err, context.DeadlineExceeded)
@@ -178,17 +177,15 @@ func TestFetchTimeout(t *testing.T) {
 }
 
 func TestFetchHonorsCallerDeadline(t *testing.T) {
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
 	synctest.Test(t, func(t *testing.T) {
-		http.DefaultClient = &http.Client{Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
+		testutil.UseSDKTransport(t, fetchTransport(func(r *http.Request) (*http.Response, error) {
 			body, writer := io.Pipe()
 			go func() {
 				<-r.Context().Done()
 				writer.CloseWithError(r.Context().Err())
 			}()
 			return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
-		})}
+		}))
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		start := time.Now()
@@ -203,29 +200,25 @@ func TestFetchRejectsNonHTTPSRedirect(t *testing.T) {
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
 	var schemes []string
-	http.DefaultClient = &http.Client{
-		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
-		Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
-			schemes = append(schemes, r.URL.Scheme)
-			if r.URL.Scheme != "https" {
-				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("plaintext document"))}, nil
-			}
-			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://enclave.example/redirect"}}, Body: http.NoBody}, nil
-		}),
-	}
+	http.DefaultClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return nil }}
+	testutil.UseSDKTransport(t, fetchTransport(func(r *http.Request) (*http.Response, error) {
+		schemes = append(schemes, r.URL.Scheme)
+		if r.URL.Scheme != "https" {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("plaintext document"))}, nil
+		}
+		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://enclave.example/redirect"}}, Body: http.NoBody}, nil
+	}))
 	_, err := Document(t.Context(), "enclave.example", testNonce())
 	require.ErrorContains(t, err, "refusing redirect to non-HTTPS URL")
 	require.Equal(t, []string{"https"}, schemes)
 }
 
 func TestFetchKeepsDefaultRedirectLimit(t *testing.T) {
-	original := http.DefaultClient
-	t.Cleanup(func() { http.DefaultClient = original })
 	requests := 0
-	http.DefaultClient = &http.Client{Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
+	testutil.UseSDKTransport(t, fetchTransport(func(r *http.Request) (*http.Response, error) {
 		requests++
 		return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/loop"}}, Body: http.NoBody}, nil
-	})}
+	}))
 	_, err := Document(t.Context(), "enclave.example", testNonce())
 	require.ErrorContains(t, err, "stopped after 10 redirects")
 	require.Equal(t, 10, requests)
@@ -233,14 +226,11 @@ func TestFetchKeepsDefaultRedirectLimit(t *testing.T) {
 
 func TestFetchUsesFreshConnectionAfterCutover(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		http2            bool
-		defaultTransport bool
+		name  string
+		http2 bool
 	}{
-		{"HTTP1/client_transport", false, false},
-		{"HTTP1/default_transport", false, true},
-		{"HTTP2/client_transport", true, false},
-		{"HTTP2/default_transport", true, true},
+		{"HTTP1", false},
+		{"HTTP2", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newReplica := func(name string) *httptest.Server {
@@ -259,15 +249,11 @@ func TestFetchUsesFreshConnectionAfterCutover(t *testing.T) {
 			transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, network, address.Load().(string))
 			}
-			originalClient, originalTransport := http.DefaultClient, http.DefaultTransport
-			http.DefaultClient = &http.Client{Transport: transport}
-			if tc.defaultTransport {
-				http.DefaultClient.Transport = nil
-				http.DefaultTransport = transport
-			}
+			originalTransport := http.DefaultTransport
+			http.DefaultTransport = transport
 			t.Cleanup(func() {
 				transport.CloseIdleConnections()
-				http.DefaultClient, http.DefaultTransport = originalClient, originalTransport
+				http.DefaultTransport = originalTransport
 			})
 			protocol := "HTTP/1.1"
 			if tc.http2 {
@@ -298,6 +284,17 @@ func TestFetchUsesFreshConnectionAfterCutover(t *testing.T) {
 			require.Equal(t, "old "+protocol, sharedFetch(), "attestation must not close the shared connection pool")
 		})
 	}
+}
+
+// trustServer makes http.DefaultTransport trust server's certificate until the
+// test ends, as an application that adds a root would.
+func trustServer(t *testing.T, server *httptest.Server) {
+	t.Helper()
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}}
 }
 
 func testNonce() []byte {
@@ -331,4 +328,38 @@ func TestFetchSendsNoCookies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "document", string(body))
 	require.Empty(t, cookie, "the application's cookies must not be sent")
+}
+
+// The attestation fetch, direct or through a relay, connects with TLS 1.3 and
+// a hybrid key exchange, whatever http.DefaultTransport allows, and a server
+// without them fails the handshake with a network error.
+func TestFetchTLSPolicy(t *testing.T) {
+	for _, tc := range testutil.TLSServerCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			server := testutil.NewTLSServer(t, tc.Configure, nil)
+			testutil.WeakenDefaultTransport(t, server.Roots())
+			host := strings.TrimPrefix(server.URL, "https://")
+			for _, relayed := range []bool{false, true} {
+				var err error
+				if relayed {
+					_, err = Relayed(t.Context(), server.URL, "enclave.example", testNonce())
+				} else {
+					_, err = Document(t.Context(), host, testNonce())
+				}
+				if !tc.Accepted {
+					testutil.RequireCategory(t, err, errs.ErrNetwork)
+					continue
+				}
+				require.NoError(t, err)
+			}
+			if !tc.Accepted {
+				require.Empty(t, server.States(), "no request is sent")
+				return
+			}
+			require.Len(t, server.States(), 2)
+			for _, state := range server.States() {
+				testutil.RequireHybridTLS13(t, state)
+			}
+		})
+	}
 }

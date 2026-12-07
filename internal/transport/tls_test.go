@@ -336,7 +336,8 @@ func TestPinnedTransportCopiesOnlyItsAllowlist(t *testing.T) {
 	transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{"h2": nil}
 	transport.TLSClientConfig = &tls.Config{
 		RootCAs: roots, VerifyConnection: caller, VerifyPeerCertificate: callerPeer,
-		InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, ServerName: "elsewhere.example",
+		InsecureSkipVerify: true, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS12,
+		CurvePreferences: []tls.CurveID{tls.X25519, tls.CurveP256}, ServerName: "elsewhere.example",
 		NextProtos: []string{"custom"}, ClientSessionCache: tls.NewLRUClientSessionCache(1),
 		CipherSuites: []uint16{tls.TLS_RSA_WITH_AES_128_CBC_SHA}, Rand: strings.NewReader(""),
 		Time: time.Now, Certificates: []tls.Certificate{{}},
@@ -355,7 +356,7 @@ func TestPinnedTransportCopiesOnlyItsAllowlist(t *testing.T) {
 	config := reflect.ValueOf(pinned.TLSClientConfig).Elem()
 	for _, field := range reflect.VisibleFields(config.Type()) {
 		switch field.Name {
-		case "MinVersion", "RootCAs", "VerifyConnection", "VerifyPeerCertificate":
+		case "MinVersion", "MaxVersion", "CurvePreferences", "RootCAs", "VerifyConnection", "VerifyPeerCertificate":
 			require.False(t, config.FieldByIndex(field.Index).IsZero(), "tls.Config.%s is set", field.Name)
 		default:
 			if field.IsExported() {
@@ -363,7 +364,9 @@ func TestPinnedTransportCopiesOnlyItsAllowlist(t *testing.T) {
 			}
 		}
 	}
-	require.Equal(t, uint16(tls.VersionTLS12), pinned.TLSClientConfig.MinVersion)
+	require.Equal(t, uint16(tls.VersionTLS13), pinned.TLSClientConfig.MinVersion)
+	require.Equal(t, uint16(tls.VersionTLS13), pinned.TLSClientConfig.MaxVersion)
+	require.Equal(t, []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}, pinned.TLSClientConfig.CurvePreferences)
 	require.Same(t, roots, pinned.TLSClientConfig.RootCAs)
 }
 
@@ -531,4 +534,80 @@ func TestTLSProtocolSwitchBodyIsWritable(t *testing.T) {
 	defer resp.Body.Close()
 	require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
 	require.Implements(t, (*io.Writer)(nil), resp.Body)
+}
+
+// switchProtocols answers a WebSocket upgrade with 101 Switching Protocols, and
+// any other request with "ok".
+var switchProtocols = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Upgrade") == "" {
+		_, _ = io.WriteString(w, "ok")
+		return
+	}
+	conn, _, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		return
+	}
+	defer conn.Close()
+	_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
+})
+
+// Pinned requests, WebSocket upgrades and EHBP requests connect with TLS 1.3
+// and a hybrid key exchange, whatever http.DefaultTransport allows. A server
+// without them fails the handshake with a network error, which is not a key
+// rejection, so it neither triggers re-verification nor invalidates the
+// verification.
+func TestTLSPolicy(t *testing.T) {
+	hpkeKey := strings.Repeat("01", 32)
+	for _, tc := range testutil.TLSServerCases {
+		for _, path := range []string{"pinned", "WebSocket", "EHBP"} {
+			t.Run(tc.Name+"/"+path, func(t *testing.T) {
+				server := testutil.NewTLSServer(t, tc.Configure, switchProtocols)
+				testutil.WeakenDefaultTransport(t, server.Roots())
+				certFP, err := verify.CertPubkeyFP(server.Certificate())
+				require.NoError(t, err)
+				reverify := func() (*verify.VerificationReport, error) {
+					t.Error("a failed handshake doesn't re-verify")
+					return nil, errors.New("unreachable")
+				}
+				var keyed *Transport
+				req := newRequest(t, http.MethodGet, server.URL, nil)
+				switch path {
+				case "pinned":
+					keyed = newTestTransport(t, testState(time.Now().Add(time.Hour), certFP), reverify, tlsMode{})
+				case "WebSocket":
+					keyed = newTestTransport(t, testState(time.Now().Add(time.Hour), certFP), reverify, tlsMode{})
+					req = websocketUpgrade(t, server.URL)
+				case "EHBP":
+					keyed = newTestTransport(t, testState(time.Now().Add(time.Hour), hpkeKey), reverify, WithEHBP(nil, nil).mode)
+					req = newRequest(t, http.MethodPost, server.URL, strings.NewReader("{}"))
+				}
+				defer keyed.CloseIdleConnections()
+
+				resp, err := keyed.RoundTrip(req)
+				if resp != nil {
+					resp.Body.Close()
+				}
+				if !tc.Accepted {
+					testutil.RequireCategory(t, err, errs.ErrNetwork)
+					require.False(t, IsKeyRejection(err))
+					require.True(t, currentValid(keyed), "the verification still holds")
+					require.Empty(t, server.States(), "no request is sent")
+					return
+				}
+				switch path {
+				case "pinned":
+					require.NoError(t, err)
+				case "WebSocket":
+					require.NoError(t, err)
+					require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
+				case "EHBP":
+					// The server doesn't speak EHBP, so its response fails
+					// closed once the request has reached it.
+					testutil.RequireCategory(t, err, errs.ErrAttestation)
+				}
+				require.Len(t, server.States(), 1)
+				testutil.RequireHybridTLS13(t, server.States()[0])
+			})
+		}
+	}
 }

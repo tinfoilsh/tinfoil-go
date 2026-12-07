@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
+	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/conformance"
@@ -107,8 +108,10 @@ func runLive() int {
 // tlsSPKIFingerprint dials host (port 443 unless host names one) and returns
 // the SPKI fingerprint of the leaf certificate that it presents, computed by
 // transport.ConnectionCertFP: the function that the client's pinned transport
-// uses. Certificate-chain verification is skipped on purpose: trust comes
-// from matching the attested fingerprint, not from the public PKI.
+// uses. It offers the client's TLS version and key exchange groups, so a host
+// that the client can't reach fails here too. Certificate-chain verification
+// is skipped on purpose: trust comes from matching the attested fingerprint,
+// not from the public PKI.
 func tlsSPKIFingerprint(host string) (string, error) {
 	addr, serverName := host, host
 	if h, _, err := net.SplitHostPort(host); err == nil {
@@ -117,8 +120,10 @@ func tlsSPKIFingerprint(host string) (string, error) {
 		addr = net.JoinHostPort(host, "443")
 	}
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
-	conn, err := tls.DialWithDialer(dialer, "tcp", addr,
-		&tls.Config{ServerName: serverName, InsecureSkipVerify: true}) //nolint:gosec // bound by SPKI, not PKI
+	config := tlspolicy.Config()
+	config.ServerName = serverName
+	config.InsecureSkipVerify = true //nolint:gosec // bound by SPKI, not PKI
+	conn, err := tls.DialWithDialer(dialer, "tcp", addr, config)
 	if err != nil {
 		return "", err
 	}

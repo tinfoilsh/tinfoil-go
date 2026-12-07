@@ -11,6 +11,7 @@ import (
 	ehbpprotocol "github.com/tinfoilsh/encrypted-http-body-protocol/protocol"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
@@ -18,9 +19,13 @@ var errEHBPTunnel = errors.New("EHBP seals only request and response bodies, so 
 
 // WithEHBP returns a Transport that seals request and response bodies to the
 // HPKE key e's current verification attests, and sends the sealed requests
-// over next; nil next uses http.DefaultTransport, as http.Client does. It
-// refuses the requests CheckEHBP rejects.
+// over next; nil next uses a transport from tlspolicy.NewTransport, so that
+// the SDK's TLS policy applies to the connection to the enclave or the proxy.
+// It refuses the requests CheckEHBP rejects.
 func WithEHBP(next http.RoundTripper, e *enclave.Enclave) *Transport {
+	if next == nil {
+		next = tlspolicy.NewTransport()
+	}
 	return &Transport{enclave: e, mode: ehbpMode{next: next}}
 }
 
