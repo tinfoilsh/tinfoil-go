@@ -15,6 +15,18 @@ import (
 // TLS or EHBP, passed as a value; a nil Transport selects TLS{}, the stronger
 // transport. A pointer to a variant, or another type that embeds one, is an
 // ErrConfiguration error.
+//
+// Connections that the TLS transport pins to the attested key, including the
+// retry after re-verification and WebSocket upgrades to the enclave, offer
+// only TLS 1.3 and the hybrid post-quantum key exchange groups
+// X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024, in that order. A
+// handshake with an enclave that doesn't support TLS 1.3 or any of these
+// groups fails with an ErrNetwork error. The SDK sets this on the pinned
+// transport that it builds and changes nothing process-wide. Every other
+// connection that the SDK opens, such as the attestation fetch, router
+// discovery, relays, the gateway catalog and EHBP requests, keeps the TLS
+// settings of http.DefaultTransport, whose Go defaults already offer
+// X25519MLKEM768.
 type Transport interface {
 	transport()
 }
@@ -24,8 +36,10 @@ type Transport interface {
 // takes no URL: requests go to the enclave's own HTTPS origin. Its connections
 // take only the proxy, dialer and connection-pool settings of
 // http.DefaultTransport and the roots and verification callbacks of its TLS
-// config; a custom TLS dialer or TLS key log there is an ErrConfiguration
-// error.
+// config, and offer only TLS 1.3 and hybrid key exchange groups, as Transport
+// describes; no other TLS setting of http.DefaultTransport applies to them. A
+// custom TLS dialer or TLS key log there, or an http.DefaultTransport that
+// isn't an *http.Transport, is an ErrConfiguration error.
 type TLS struct{}
 
 // EHBP seals request and response bodies to the attested HPKE key, so that

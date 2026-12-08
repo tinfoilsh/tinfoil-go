@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
@@ -331,4 +332,28 @@ func TestFetchSendsNoCookies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "document", string(body))
 	require.Empty(t, cookie, "the application's cookies must not be sent")
+}
+
+// The attestation fetch, direct or through a relay, isn't pinned, so it keeps
+// Go's default TLS settings: it reaches a server that accepts only TLS 1.2 or
+// only classical key exchange groups, and still negotiates X25519MLKEM768
+// with a server that offers it.
+func TestFetchKeepsDefaultTLSSettings(t *testing.T) {
+	for _, tc := range testutil.TLSServerCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			server := testutil.NewTLSServer(t, tc.Configure, nil)
+			testutil.TrustInDefaultTransport(t, server.Roots())
+			host := strings.TrimPrefix(server.URL, "https://")
+			_, err := Document(t.Context(), host, testNonce())
+			require.NoError(t, err)
+			_, err = Relayed(t.Context(), server.URL, "enclave.example", testNonce())
+			require.NoError(t, err)
+			require.Len(t, server.States(), 2)
+			if tc.Accepted {
+				for _, state := range server.States() {
+					testutil.RequireHybridTLS13(t, state)
+				}
+			}
+		})
+	}
 }

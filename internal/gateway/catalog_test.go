@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
 func TestReadCatalogRejectsOversizedCatalog(t *testing.T) {
@@ -205,4 +207,31 @@ func TestTransportRefreshesFetchedCatalog(t *testing.T) {
 		_, err = tr.EnsureVerified(context.Background(), "added")
 		require.ErrorIs(t, err, errs.ErrConfiguration, "a model that a refresh adds is refused without contacting a replica")
 	})
+}
+
+// The catalog fetch, alone or a gateway's, isn't pinned, so it keeps Go's
+// default TLS settings: it reaches a gateway that accepts only TLS 1.2 or only
+// classical key exchange groups, and still negotiates X25519MLKEM768 with one
+// that offers it.
+func TestFetchCatalogKeepsDefaultTLSSettings(t *testing.T) {
+	for _, tc := range testutil.TLSServerCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			server := testutil.NewTLSServer(t, tc.Configure, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, `{}`)
+			}))
+			testutil.TrustInDefaultTransport(t, server.Roots())
+			gateway, err := NewTransport(Config{BaseURL: server.URL})
+			require.NoError(t, err)
+			_, err = FetchCatalog(t.Context(), server.URL)
+			require.NoError(t, err)
+			_, err = gateway.catalog(t.Context())
+			require.NoError(t, err)
+			require.Len(t, server.States(), 2)
+			if tc.Accepted {
+				for _, state := range server.States() {
+					testutil.RequireHybridTLS13(t, state)
+				}
+			}
+		})
+	}
 }
