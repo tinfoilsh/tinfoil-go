@@ -9,19 +9,20 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
-	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
 func TestNewRouterHTTPClientWritesNoCacheSecretFile(t *testing.T) {
 	home := emptyHome(t)
+	original := http.DefaultClient
+	defer func() { http.DefaultClient = original }()
 	synctest.Test(t, func(t *testing.T) {
-		testutil.UseSDKTransport(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "atc.tinfoil.sh" {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: req}, nil // no router
 			}
 			return nil, errors.New("no network in this test")
-		}))
+		})}
 		_, err := NewRouterHTTPClient(context.Background(), nil)
 		require.Error(t, err, "the fallback can't be verified")
 	})
@@ -51,19 +52,21 @@ func TestNewRouterHTTPClientRejectsInvalidOptionsBeforeDiscovery(t *testing.T) {
 }
 
 func TestNewRouterHTTPClientVerifiesTheFallbackUnderItsContext(t *testing.T) {
+	original := http.DefaultClient
+	defer func() { http.DefaultClient = original }()
 	synctest.Test(t, func(t *testing.T) {
 		release := make(chan struct{})
 		defer func() {
 			close(release)
 			time.Sleep(time.Minute) // let the abandoned verification finish its retries
 		}()
-		testutil.UseSDKTransport(t, roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		http.DefaultClient = &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			if req.URL.Host == "atc.tinfoil.sh" {
 				return &http.Response{StatusCode: http.StatusServiceUnavailable, Body: http.NoBody, Request: req}, nil // no router
 			}
 			<-release // the fallback's attestation never arrives
 			return nil, errors.New("unreachable")
-		}))
+		})}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 		defer cancel()
 		done := make(chan error, 1)

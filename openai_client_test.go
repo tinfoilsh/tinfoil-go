@@ -11,7 +11,6 @@ import (
 
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/require"
-	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
 type recordingTransport struct{ urls, auths []string }
@@ -313,7 +312,6 @@ func TestWithAPIPathPerRequestFailsTheRequest(t *testing.T) {
 }
 
 func TestNewClientChecksWithAPIPathBeforeNetworkIO(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	var requested []string
@@ -352,7 +350,6 @@ func TestOpenAIClientRejectsOtherHTTPClients(t *testing.T) {
 }
 
 func TestOpenAIClientSurfacesSDKErrors(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	synctest.Test(t, func(t *testing.T) {

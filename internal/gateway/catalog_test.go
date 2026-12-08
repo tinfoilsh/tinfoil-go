@@ -46,7 +46,6 @@ func TestReadCatalogKeepsOnlyTrustedEntries(t *testing.T) {
 }
 
 func TestFetchCatalogJoinsUnderTheGatewayURL(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	for gatewayURL, want := range map[string]string{
@@ -68,7 +67,6 @@ func TestFetchCatalogJoinsUnderTheGatewayURL(t *testing.T) {
 }
 
 func TestFetchCatalogRefusesInsecureRedirects(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	for _, tc := range []struct {
@@ -186,7 +184,6 @@ func TestCatalogCacheRefreshesWithoutBlocking(t *testing.T) {
 func TestTransportRefreshesFetchedCatalog(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		served := `{"old": {"repo": "tinfoilsh/old", "hosts": ["a.example"]}}`
-		testutil.SendSDKRequestsToDefaultTransport(t)
 		original := http.DefaultTransport
 		defer func() { http.DefaultTransport = original }()
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -212,36 +209,28 @@ func TestTransportRefreshesFetchedCatalog(t *testing.T) {
 	})
 }
 
-// The catalog fetch, alone or a gateway's, connects with TLS 1.3 and a hybrid
-// key exchange, whatever http.DefaultTransport allows, and a gateway without
-// them fails the handshake with a network error.
-func TestFetchCatalogTLSPolicy(t *testing.T) {
+// The catalog fetch, alone or a gateway's, isn't pinned, so it keeps Go's
+// default TLS settings: it reaches a gateway that accepts only TLS 1.2 or only
+// classical key exchange groups, and still negotiates X25519MLKEM768 with one
+// that offers it.
+func TestFetchCatalogKeepsDefaultTLSSettings(t *testing.T) {
 	for _, tc := range testutil.TLSServerCases {
 		t.Run(tc.Name, func(t *testing.T) {
 			server := testutil.NewTLSServer(t, tc.Configure, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				_, _ = io.WriteString(w, `{}`)
 			}))
-			testutil.WeakenDefaultTransport(t, server.Roots())
+			testutil.TrustInDefaultTransport(t, server.Roots())
 			gateway, err := NewTransport(Config{BaseURL: server.URL})
 			require.NoError(t, err)
-			for name, fetch := range map[string]func(context.Context) (Catalog, error){
-				"FetchCatalog": func(ctx context.Context) (Catalog, error) { return FetchCatalog(ctx, server.URL) },
-				"gateway":      gateway.catalog,
-			} {
-				_, err := fetch(t.Context())
-				if !tc.Accepted {
-					testutil.RequireCategory(t, err, errs.ErrNetwork)
-					continue
-				}
-				require.NoError(t, err, name)
-			}
-			if !tc.Accepted {
-				require.Empty(t, server.States(), "no request is sent")
-				return
-			}
+			_, err = FetchCatalog(t.Context(), server.URL)
+			require.NoError(t, err)
+			_, err = gateway.catalog(t.Context())
+			require.NoError(t, err)
 			require.Len(t, server.States(), 2)
-			for _, state := range server.States() {
-				testutil.RequireHybridTLS13(t, state)
+			if tc.Accepted {
+				for _, state := range server.States() {
+					testutil.RequireHybridTLS13(t, state)
+				}
 			}
 		})
 	}

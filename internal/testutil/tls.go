@@ -33,8 +33,8 @@ func (s *TLSServer) Roots() *x509.CertPool {
 	return roots
 }
 
-// TLSServerCase is a server's TLS configuration and whether the SDK's TLS
-// policy accepts it.
+// TLSServerCase is a server's TLS configuration and whether the TLS policy of
+// pinned connections accepts it. Every other connection accepts all of them.
 type TLSServerCase struct {
 	Name string
 	// Configure changes the server's TLS config.
@@ -43,7 +43,7 @@ type TLSServerCase struct {
 	Accepted bool
 }
 
-// TLSServerCases are a server that the SDK's TLS policy accepts, one that
+// TLSServerCases are a server that pinned connections accept, one that
 // accepts only TLS 1.2 and one that accepts TLS 1.3 with only classical key
 // exchange groups.
 var TLSServerCases = []TLSServerCase{
@@ -94,6 +94,22 @@ func WeakenDefaultTransport(t testing.TB, roots *x509.CertPool) {
 	http.DefaultTransport = weak
 	t.Cleanup(func() {
 		weak.CloseIdleConnections()
+		http.DefaultTransport = original
+	})
+}
+
+// TrustInDefaultTransport replaces http.DefaultTransport until the test ends
+// with a clone of it that also trusts roots, and changes no other TLS setting,
+// so that its connections keep Go's default TLS versions and key exchange
+// groups.
+func TrustInDefaultTransport(t testing.TB, roots *x509.CertPool) {
+	t.Helper()
+	original := http.DefaultTransport
+	trusting := original.(*http.Transport).Clone()
+	trusting.TLSClientConfig = &tls.Config{RootCAs: roots}
+	http.DefaultTransport = trusting
+	t.Cleanup(func() {
+		trusting.CloseIdleConnections()
 		http.DefaultTransport = original
 	})
 }

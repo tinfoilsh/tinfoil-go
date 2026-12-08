@@ -29,7 +29,6 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestNewEnclaveHTTPClientRejectsInvalidOptions(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -62,7 +61,6 @@ func TestNewEnclaveHTTPClientRejectsInvalidOptions(t *testing.T) {
 }
 
 func TestConstructorsVerifyBeforeReturning(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	unreachable := errors.New("no network in this test")
@@ -218,7 +216,6 @@ func TestKeyedTransportFollowsTheTransport(t *testing.T) {
 }
 
 func TestEnclaveHTTPClientUsesItsTransport(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	synctest.Test(t, func(t *testing.T) {
@@ -504,7 +501,6 @@ var refusedURLParts = map[string]string{
 }
 
 func TestURLOptionsRefuseUserInfoQueryAndFragment(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

@@ -38,7 +38,6 @@ func refuseDirectFetches(t *testing.T) {
 // server's, and sends requests to allowed as the default transport would.
 func refuseFetchesExcept(t *testing.T, allowed string) {
 	t.Helper()
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	client, transport := http.DefaultClient, http.DefaultTransport
 	t.Cleanup(func() { http.DefaultClient, http.DefaultTransport = client, transport })
 	refuse := roundTripFunc(func(req *http.Request) (*http.Response, error) {

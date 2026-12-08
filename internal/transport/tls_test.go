@@ -551,15 +551,14 @@ var switchProtocols = http.HandlerFunc(func(w http.ResponseWriter, r *http.Reque
 	_, _ = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n")
 })
 
-// Pinned requests, WebSocket upgrades and EHBP requests connect with TLS 1.3
-// and a hybrid key exchange, whatever http.DefaultTransport allows. A server
+// Pinned requests and WebSocket upgrades connect with TLS 1.3 and a hybrid key
+// exchange, whatever http.DefaultTransport allows. A server
 // without them fails the handshake with a network error, which is not a key
 // rejection, so it neither triggers re-verification nor invalidates the
 // verification.
 func TestTLSPolicy(t *testing.T) {
-	hpkeKey := strings.Repeat("01", 32)
 	for _, tc := range testutil.TLSServerCases {
-		for _, path := range []string{"pinned", "WebSocket", "EHBP"} {
+		for _, path := range []string{"pinned", "WebSocket"} {
 			t.Run(tc.Name+"/"+path, func(t *testing.T) {
 				server := testutil.NewTLSServer(t, tc.Configure, switchProtocols)
 				testutil.WeakenDefaultTransport(t, server.Roots())
@@ -577,9 +576,6 @@ func TestTLSPolicy(t *testing.T) {
 				case "WebSocket":
 					keyed = newTestTransport(t, testState(time.Now().Add(time.Hour), certFP), reverify, tlsMode{})
 					req = websocketUpgrade(t, server.URL)
-				case "EHBP":
-					keyed = newTestTransport(t, testState(time.Now().Add(time.Hour), hpkeKey), reverify, WithEHBP(nil, nil).mode)
-					req = newRequest(t, http.MethodPost, server.URL, strings.NewReader("{}"))
 				}
 				defer keyed.CloseIdleConnections()
 
@@ -594,20 +590,42 @@ func TestTLSPolicy(t *testing.T) {
 					require.Empty(t, server.States(), "no request is sent")
 					return
 				}
-				switch path {
-				case "pinned":
-					require.NoError(t, err)
-				case "WebSocket":
-					require.NoError(t, err)
+				require.NoError(t, err)
+				if path == "WebSocket" {
 					require.Equal(t, http.StatusSwitchingProtocols, resp.StatusCode)
-				case "EHBP":
-					// The server doesn't speak EHBP, so its response fails
-					// closed once the request has reached it.
-					testutil.RequireCategory(t, err, errs.ErrAttestation)
 				}
 				require.Len(t, server.States(), 1)
 				testutil.RequireHybridTLS13(t, server.States()[0])
 			})
 		}
+	}
+}
+
+// EHBP requests aren't pinned, so they keep Go's default TLS settings: they
+// reach a server that accepts only TLS 1.2 or only classical key exchange
+// groups, and still negotiate X25519MLKEM768 with a server that offers it.
+func TestEHBPKeepsDefaultTLSSettings(t *testing.T) {
+	hpkeKey := strings.Repeat("01", 32)
+	for _, tc := range testutil.TLSServerCases {
+		t.Run(tc.Name, func(t *testing.T) {
+			server := testutil.NewTLSServer(t, tc.Configure, nil)
+			testutil.TrustInDefaultTransport(t, server.Roots())
+			keyed := newTestTransport(t, testState(time.Now().Add(time.Hour), hpkeKey), func() (*verify.VerificationReport, error) {
+				return nil, errors.New("no re-verification in this test")
+			}, WithEHBP(nil, nil).mode)
+			defer keyed.CloseIdleConnections()
+
+			resp, err := keyed.RoundTrip(newRequest(t, http.MethodPost, server.URL, strings.NewReader("{}")))
+			if resp != nil {
+				resp.Body.Close()
+			}
+			// The server doesn't speak EHBP, so its response fails closed once
+			// the request has reached it.
+			testutil.RequireCategory(t, err, errs.ErrAttestation)
+			require.Len(t, server.States(), 1, "the request reaches the server")
+			if tc.Accepted {
+				testutil.RequireHybridTLS13(t, server.States()[0])
+			}
+		})
 	}
 }

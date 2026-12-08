@@ -29,7 +29,6 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
-	"github.com/tinfoilsh/tinfoil-go/internal/tlspolicy"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
@@ -166,19 +165,15 @@ func NewTransport(c Config) (*Transport, error) {
 	if err != nil {
 		return nil, errs.Configuration(err)
 	}
-	// One transport, with the SDK's TLS policy, carries the catalog and every
-	// replica's sealed requests to the gateway, so they share its pool.
-	rt := tlspolicy.NewTransport()
 	// The gateway relays attestation under its own URL.
 	relay := func(ctx context.Context, host string, nonce []byte) ([]byte, error) {
 		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
 	}
 	catalog := func(context.Context) (Catalog, error) { return c.Catalog(), nil }
 	if c.Catalog == nil {
-		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return fetchCatalog(ctx, c.BaseURL, rt) }}).get
+		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return FetchCatalog(ctx, c.BaseURL) }}).get
 	}
 	return &Transport{
-		rt:      rt,
 		catalog: catalog,
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
@@ -187,7 +182,7 @@ func NewTransport(c Config) (*Transport, error) {
 			if err != nil {
 				return nil, err
 			}
-			keyed := transport.WithEHBP(rt, e)
+			keyed := transport.WithEHBP(nil, e)
 			return newReplicaTransport(replicaChain(keyed, e.Host(), c.BaseURL), keyed), nil
 		},
 	}, nil
@@ -202,8 +197,6 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 // Transport seals each request to a verified replica of the model it names.
 // Cache prefixes keep conversations on the same replica across requests.
 type Transport struct {
-	// rt carries the catalog and the replicas' sealed requests.
-	rt       http.RoundTripper
 	build    func(replica) (*verifiedReplicaTransport, error)
 	catalog  func(context.Context) (Catalog, error)
 	policy   gatewayPolicy
@@ -400,12 +393,6 @@ func (t *verifiedReplicaTransport) RoundTrip(req *http.Request) (*http.Response,
 
 func (t *verifiedReplicaTransport) CloseIdleConnections() {
 	closeIdleConnections(t.transport)
-}
-
-// CloseIdleConnections closes the idle connections to the gateway, which the
-// catalog and every replica share.
-func (t *Transport) CloseIdleConnections() {
-	closeIdleConnections(t.rt)
 }
 
 func (t *Transport) reroutedHost(prefix string) string {

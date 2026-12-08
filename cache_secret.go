@@ -57,10 +57,7 @@ import (
 // transport that isn't attested, such as http.DefaultTransport, sends the
 // secret wherever that transport sends the request, so wrap only a transport
 // whose requests reach Tinfoil's router. A nil next uses
-// http.DefaultTransport, as http.Client does. The transport opens no
-// connections itself, so next carries its own TLS settings: an attested
-// client's transport applies the SDK's TLS policy (see Transport), and
-// http.DefaultTransport applies the application's. A RouterHTTPClient already adds
+// http.DefaultTransport, as http.Client does. A RouterHTTPClient already adds
 // the member, and a GatewayHTTPClient scopes the cache with a cache_salt that
 // it derives from its own secret, so neither needs wrapping. An
 // OpenAIClient sends through the attested client's own chain, not through

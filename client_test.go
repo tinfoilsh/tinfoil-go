@@ -17,7 +17,6 @@ import (
 )
 
 func TestNewClientDiscoversUnderItsContext(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	synctest.Test(t, func(t *testing.T) {
@@ -37,7 +36,6 @@ func TestNewClientDiscoversUnderItsContext(t *testing.T) {
 // again when it was retried reports its first attempt in its message, so the
 // SDK error is the one that errors.As finds.
 func TestNewClientReturnsTheRouterError(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	synctest.Test(t, func(t *testing.T) {

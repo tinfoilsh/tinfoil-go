@@ -1,16 +1,14 @@
-// Package tlspolicy holds the TLS settings of every connection that the SDK
-// opens, and the HTTP transport that the SDK sends its own requests over.
+// Package tlspolicy holds the TLS settings of the connections that the SDK pins
+// to an attested TLS key. Every other connection that the SDK opens keeps
+// Go's default TLS settings.
 package tlspolicy
 
 import (
 	"crypto/tls"
-	"net"
 	"net/http"
-	"sync/atomic"
-	"time"
 )
 
-// curves are the key exchange groups that the SDK offers, in its order of
+// curves are the key exchange groups that pinned connections offer, in order of
 // preference: hybrid post-quantum groups only, so that a server without one
 // fails the handshake instead of falling back to a classical group.
 var curves = []tls.CurveID{tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024}
@@ -78,48 +76,4 @@ func FromTransport(base *http.Transport) *http.Transport {
 		t.TLSNextProto = b.TLSNextProto
 	}
 	return t
-}
-
-// NewTransport returns a new transport for the SDK's own requests: the
-// attestation fetch, router discovery, relays, the gateway catalog and EHBP
-// requests. It is FromTransport of http.DefaultTransport, so that the
-// application's proxy, dialer, pool and root settings still apply, but never
-// its TLS version or key exchange groups. When http.DefaultTransport is not a
-// non-nil *http.Transport, such as a wrapper that instruments requests, the
-// SDK can't take settings from it or apply its policy through it, so the
-// transport starts from net/http's defaults instead.
-func NewTransport() http.RoundTripper {
-	if rt := override.Load(); rt != nil {
-		return *rt
-	}
-	if dt, ok := http.DefaultTransport.(*http.Transport); ok && dt != nil {
-		return FromTransport(dt)
-	}
-	return FromTransport(netHTTPDefaults())
-}
-
-// netHTTPDefaults returns a transport with the settings of net/http's own
-// http.DefaultTransport.
-func netHTTPDefaults() *http.Transport {
-	return &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
-		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		IdleConnTimeout:       90 * time.Second,
-		TLSHandshakeTimeout:   10 * time.Second,
-		ExpectContinueTimeout: 1 * time.Second,
-	}
-}
-
-var override atomic.Pointer[http.RoundTripper]
-
-// ReplaceTransportForTesting makes NewTransport return rt until restore is
-// called, so that a test can stand in for the network. It is for tests only.
-func ReplaceTransportForTesting(rt http.RoundTripper) (restore func()) {
-	previous := override.Swap(&rt)
-	return func() { override.Store(previous) }
 }

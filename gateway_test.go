@@ -13,7 +13,6 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/require"
-	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
 // TestGatewayEndpointsJoinUnderItsURL runs a gateway client against a fake
@@ -21,7 +20,6 @@ import (
 // relay and the OpenAI request all join under the gateway's URL, as under an
 // EHBP ProxyURL, whether or not it has a path and ends with a slash.
 func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
-	testutil.SendSDKRequestsToDefaultTransport(t)
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
 	for _, tc := range []struct {

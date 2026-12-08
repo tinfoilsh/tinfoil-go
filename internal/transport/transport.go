@@ -135,11 +135,6 @@ func (t *Transport) CloseIdleConnections() {
 	if s != nil {
 		closeIdleConnections(s.roundTripper)
 	}
-	// A mode whose round trippers share a transport closes it here, not when
-	// a verification is replaced, since its connections aren't tied to keys.
-	if m, ok := t.mode.(interface{ closeIdleConnections() }); ok {
-		m.closeIdleConnections()
-	}
 }
 
 // IsKeyRejection reports a key rejection before application processing. The

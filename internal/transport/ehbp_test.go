@@ -212,12 +212,3 @@ func TestEHBPTruncatedBodyIsANetworkError(t *testing.T) {
 	testutil.RequireCategory(t, err, errs.ErrNetwork)
 	require.Equal(t, ehbpprotocol.FramingTruncated, ehbpprotocol.CodeOf(err))
 }
-
-// Closing an EHBP transport's idle connections closes those of the transport
-// that it sends over, which outlives each verification.
-func TestEHBPClosesNextsIdleConnections(t *testing.T) {
-	var closed int
-	next := &closeRecorder{RoundTripper: roundTripFunc(func(*http.Request) (*http.Response, error) { return testResponse(), nil }), close: func() { closed++ }}
-	WithEHBP(next, nil).CloseIdleConnections()
-	require.Equal(t, 1, closed)
-}
