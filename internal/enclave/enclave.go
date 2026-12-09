@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
@@ -291,7 +292,8 @@ func (e *Enclave) checkVerification(v *verify.VerifiedFacts) error {
 }
 
 // validateTransportKeys requires the keys a transport binds traffic to: the
-// TLS key, and the HPKE key when the document endorses one.
+// TLS key, and the HPKE key when the document endorses one. An hpke item in a
+// format other than the HPKE key formats fails under either transport.
 func validateTransportKeys(v *verify.VerifiedFacts) error {
 	if err := keyFormat(v, document.CryptoMaterialIDTLS, document.KeySPKIFPSHA256V1Format); err != nil {
 		return errs.Attestation(err)
@@ -299,17 +301,17 @@ func validateTransportKeys(v *verify.VerifiedFacts) error {
 	if _, ok := v.TLSPublicKeyFP(); !ok {
 		return errs.Attestation(errNoTLSKey)
 	}
-	if err := keyFormat(v, document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format); err != nil {
+	if err := keyFormat(v, document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format, document.KeyMLKEM768X25519HPKEV1Format); err != nil {
 		return errs.Attestation(err)
 	}
 	return nil
 }
 
-// keyFormat reports an endorsed id key whose format is not format.
-func keyFormat(v *verify.VerifiedFacts, id, format string) error {
+// keyFormat reports an endorsed id key whose format is none of formats.
+func keyFormat(v *verify.VerifiedFacts, id string, formats ...string) error {
 	for _, item := range v.CryptoMaterial() {
-		if item.ID == id && item.Format != format {
-			return fmt.Errorf("crypto_material item %q has format %q, want %q", id, item.Format, format)
+		if item.ID == id && !slices.Contains(formats, item.Format) {
+			return fmt.Errorf("crypto_material item %q has format %q, want one of %q", id, item.Format, formats)
 		}
 	}
 	return nil

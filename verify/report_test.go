@@ -189,3 +189,40 @@ func TestHPKEPublicKeyFP(t *testing.T) {
 		require.False(t, ok, bad)
 	}
 }
+
+func TestHPKEKeyInEitherFormat(t *testing.T) {
+	tls := document.CryptoMaterialItem{ID: document.CryptoMaterialIDTLS, Format: document.KeySPKIFPSHA256V1Format, Data: strings.Repeat("ab", 32)}
+	for _, tc := range []struct {
+		name, format, key string
+		ok                bool
+	}{
+		{"X25519", document.KeyX25519HPKEV1Format, strings.Repeat("11", 32), true},
+		{"MLKEM768-X25519", document.KeyMLKEM768X25519HPKEV1Format, strings.Repeat("22", 1216), true},
+		{"unknown format", "https://example.com/key/v9", "33", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []document.CryptoMaterialItem{tls, {ID: document.CryptoMaterialIDHPKE, Format: tc.format, Data: tc.key}}
+			facts := &VerifiedFacts{cryptoMaterial: items}
+			key, ok := facts.HPKEPublicKey()
+			format, formatOK := facts.HPKEPublicKeyFormat()
+			require.Equal(t, tc.ok, ok)
+			require.Equal(t, tc.ok, formatOK)
+			measured := measuredKeys(items)
+			if !tc.ok {
+				require.Empty(t, key)
+				require.Empty(t, format)
+				require.Empty(t, measured.HPKEPublicKeyFP, "an hpke item in an unknown format endorses no HPKE key")
+				return
+			}
+			require.Equal(t, tc.key, key)
+			require.Equal(t, tc.format, format)
+			raw, err := hex.DecodeString(tc.key)
+			require.NoError(t, err)
+			sum := sha256.Sum256(raw)
+			require.Equal(t, hex.EncodeToString(sum[:]), measured.HPKEPublicKeyFP, "the fingerprint covers the raw key in either format")
+		})
+	}
+	var none *VerifiedFacts
+	_, ok := none.HPKEPublicKeyFormat()
+	require.False(t, ok)
+}

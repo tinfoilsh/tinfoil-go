@@ -17,6 +17,10 @@ func checkMobileSurface() throws {
     // Options travel as JSON (see mobile/options.go). An empty string selects
     // the default policy.
     let _: String = MobilePublicRegistryID
+
+    // The formats of the "hpke" crypto_material item, which name the KEM that
+    // seals to its key.
+    let _: [String] = [MobileHPKEKeyX25519Format, MobileHPKEKeyMLKEM768X25519Format]
     guard let verifier = MobileNewVerifier("{}", &error) else {
         if let error { throw error }
         return

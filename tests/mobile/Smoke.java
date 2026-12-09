@@ -14,6 +14,10 @@ final class Smoke {
         // Options travel as JSON (see mobile/options.go). An empty string
         // selects the default policy.
         String publicRegistry = Mobile.PublicRegistryID;
+
+        // The formats of the "hpke" crypto_material item, which name the KEM
+        // that seals to its key.
+        String[] hpkeFormats = {Mobile.HPKEKeyX25519Format, Mobile.HPKEKeyMLKEM768X25519Format};
         Verifier verifier = Mobile.newVerifier("{}");
 
         // A config authorizer is a Java object that Go calls back during

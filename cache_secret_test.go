@@ -305,7 +305,7 @@ func (f *fakeEHBPEnclave) enclaveClient(t *testing.T) *EnclaveHTTPClient {
 		return verifytest.NewReport(verifytest.Fields{
 			FreshnessExpiresAt: time.Now().Add(time.Hour),
 			CryptoMaterial: []document.CryptoMaterialItem{
-				{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: key},
+				{ID: document.CryptoMaterialIDHPKE, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: key},
 			},
 		}), nil
 	}, nil)

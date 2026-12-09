@@ -78,7 +78,7 @@ func runLive() int {
 	}
 	hpke, ok := verified.HPKEPublicKey()
 	if !ok {
-		fmt.Fprintf(os.Stderr, "endorsed keys: document endorses no %q key in format %q\n", document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format)
+		fmt.Fprintf(os.Stderr, "endorsed keys: document endorses no %q key in format %q or %q\n", document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format, document.KeyMLKEM768X25519HPKEV1Format)
 		return rejectLive("ENVELOPE_REJECTED")
 	}
 

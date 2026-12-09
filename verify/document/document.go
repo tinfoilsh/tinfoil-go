@@ -60,9 +60,24 @@ const (
 	// lowercase hex. Consumers validate the key algorithm for their protocol.
 	KeySPKIV1Format = "https://tinfoil.sh/key/spki/v1"
 	// KeyX25519HPKEV1Format is a raw 32-byte X25519 public key (RFC 7748)
-	// used for HPKE (RFC 9180).
+	// used for HPKE (RFC 9180) with the KEM DHKEM(X25519, HKDF-SHA256),
+	// 0x0020.
 	KeyX25519HPKEV1Format = "https://tinfoil.sh/key/x25519-hpke/v1"
+	// KeyMLKEM768X25519HPKEV1Format is a raw 1216-byte MLKEM768-X25519
+	// (X-Wing) public key used for HPKE with the KEM 0x647a: the 1184-byte
+	// ML-KEM-768 encapsulation key followed by the 32-byte X25519 key. The
+	// verifier checks only its size; the FIPS 203 encapsulation key check
+	// belongs to the consumer that seals to it.
+	KeyMLKEM768X25519HPKEV1Format = "https://tinfoil.sh/key/mlkem768-x25519-hpke/v1"
 )
+
+// keyFormatSizes maps each known key format to the exact size of its data in
+// bytes.
+var keyFormatSizes = map[string]int{
+	KeySPKIFPSHA256V1Format:       32,
+	KeyX25519HPKEV1Format:         32,
+	KeyMLKEM768X25519HPKEV1Format: 1216,
+}
 
 // Conventional identifiers.
 const (
@@ -224,14 +239,13 @@ func parseCryptoMaterial(encoded string) (*cryptoMaterialSection, []byte, error)
 			return nil, nil, fmt.Errorf("duplicate crypto_material item id %q", item.ID)
 		}
 		seen[item.ID] = true
-		switch item.Format {
-		case KeySPKIFPSHA256V1Format, KeyX25519HPKEV1Format:
-			// Known key formats are exactly 32 bytes; reject short, empty,
+		if size, known := keyFormatSizes[item.Format]; known {
+			// A known key format has an exact size; reject short, empty,
 			// or odd-length material before callers trust it.
-			if _, err := canonical.DecodeLowerHex(fmt.Sprintf("crypto_material item %q data", item.ID), item.Data, 32); err != nil {
+			if _, err := canonical.DecodeLowerHex(fmt.Sprintf("crypto_material item %q data", item.ID), item.Data, size); err != nil {
 				return nil, nil, err
 			}
-		default:
+		} else {
 			// Unknown formats still must carry non-empty, decodable
 			// lowercase hex: the character class alone would admit
 			// odd-length strings that no hex decoder accepts.

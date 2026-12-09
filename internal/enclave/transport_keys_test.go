@@ -12,6 +12,8 @@ import (
 func TestVerifiedTransportKeysAllowTLSOnly(t *testing.T) {
 	tls := document.CryptoMaterialItem{ID: "tls", Format: document.KeySPKIFPSHA256V1Format, Data: "tls-fingerprint"}
 	hpke := document.CryptoMaterialItem{ID: "hpke", Format: document.KeyX25519HPKEV1Format, Data: "hpke-key"}
+	hybrid := document.CryptoMaterialItem{ID: "hpke", Format: document.KeyMLKEM768X25519HPKEV1Format, Data: "hybrid-key"}
+	extra := document.CryptoMaterialItem{ID: "other", Format: "https://example.com/key/v9", Data: "00"}
 	for _, tt := range []struct {
 		name     string
 		items    []document.CryptoMaterialItem
@@ -20,6 +22,8 @@ func TestVerifiedTransportKeysAllowTLSOnly(t *testing.T) {
 	}{
 		{"TLS only", []document.CryptoMaterialItem{tls}, "", ""},
 		{"TLS and HPKE", []document.CryptoMaterialItem{tls, hpke}, "hpke-key", ""},
+		{"TLS and MLKEM768-X25519 HPKE", []document.CryptoMaterialItem{tls, hybrid}, "hybrid-key", ""},
+		{"extra item in an unknown format", []document.CryptoMaterialItem{tls, hybrid, extra}, "hybrid-key", ""},
 		{"missing TLS", []document.CryptoMaterialItem{hpke}, "", `endorses no "tls" key`},
 		{"wrong TLS format", []document.CryptoMaterialItem{{ID: "tls", Format: "unexpected"}}, "", `"tls" has format "unexpected"`},
 		{"wrong HPKE format", []document.CryptoMaterialItem{tls, {ID: "hpke", Format: "unexpected"}}, "", `"hpke" has format "unexpected"`},
