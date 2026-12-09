@@ -13,12 +13,29 @@ import (
 	configendorsement "github.com/tinfoilsh/tinfoil-go/endorsement/config"
 	"github.com/tinfoilsh/tinfoil-go/internal/canonical"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
 // PublicRegistryID is Tinfoil's public config registry. List it in a
 // "registries" config trust to keep accepting public configs alongside a
 // private registry.
 const PublicRegistryID = verify.PublicRegistryID
+
+// The formats of the "hpke" crypto_material item, whose data is the HPKE
+// public key that EHBP seals request bodies to. The format names the KEM: a
+// caller seals with the KEM of the item's format, and fails with an
+// attestation error for an "hpke" item in any other format. The verifier
+// checks each format's size but not the FIPS 203 encapsulation key check of a
+// MLKEM768-X25519 key, which the caller's HPKE library performs.
+const (
+	// HPKEKeyX25519Format is a 32-byte X25519 key, sealed to with
+	// DHKEM(X25519, HKDF-SHA256), KEM 0x0020.
+	HPKEKeyX25519Format = document.KeyX25519HPKEV1Format
+	// HPKEKeyMLKEM768X25519Format is a 1216-byte MLKEM768-X25519 (X-Wing) key,
+	// sealed to with KEM 0x647a: the 1184-byte ML-KEM-768 encapsulation key
+	// followed by the 32-byte X25519 key.
+	HPKEKeyMLKEM768X25519Format = document.KeyMLKEM768X25519HPKEV1Format
+)
 
 // options is the JSON object that NewVerifier accepts. Both members are
 // optional; an absent or null member keeps the default, and a present one must

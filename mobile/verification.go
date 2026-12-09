@@ -54,7 +54,9 @@ const VerificationSchemaVersion = 3
 // message, without the "verification error: <layer>: " prefix that
 // error.message carries. The channel keys that a caller binds a connection
 // to are the verified_facts.crypto_material items with id "tls" and "hpke";
-// a TLS-only enclave endorses no HPKE key. The key fingerprints in a
+// a TLS-only enclave endorses no HPKE key. The "hpke" item's format is
+// HPKEKeyX25519Format or HPKEKeyMLKEM768X25519Format, and names the KEM that
+// seals to its key. The key fingerprints in a
 // rejection's partial_facts are only the document's claim, never verified.
 type resultJSON struct {
 	SchemaVersion int                        `json:"schema_version"`

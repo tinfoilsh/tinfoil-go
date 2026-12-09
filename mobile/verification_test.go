@@ -121,6 +121,19 @@ func TestVerificationKeysAreInCryptoMaterialOnly(t *testing.T) {
 	}, got["crypto_material"])
 }
 
+// A caller finds the HPKE key in either format by the "hpke" item's format,
+// which the constants name.
+func TestHPKEKeyFormatsCrossTheBridge(t *testing.T) {
+	for _, format := range []string{HPKEKeyX25519Format, HPKEKeyMLKEM768X25519Format} {
+		fields := sampleFields()
+		fields.CryptoMaterial[1].Format = format
+		got := encodeResult(t, verifytest.New(fields))["report"].(map[string]any)["verified_facts"].(map[string]any)
+		assert.Contains(t, got["crypto_material"], map[string]any{"id": "hpke", "format": format, "data": "cafebabe"})
+	}
+	assert.Equal(t, document.KeyX25519HPKEV1Format, HPKEKeyX25519Format)
+	assert.Equal(t, document.KeyMLKEM768X25519HPKEV1Format, HPKEKeyMLKEM768X25519Format)
+}
+
 // The appraisal time comes from the report's metadata. The host and the
 // verifying SDK are the caller's: nothing attests either.
 func TestVerificationKeepsAppraisalTimeOnly(t *testing.T) {
