@@ -17,7 +17,8 @@ const defaultGatewayURL = "https://inference-gateway.tinfoil.sh/"
 
 // GatewayOptions configures a GatewayHTTPClient.
 type GatewayOptions struct {
-	// ModelPins pins models to repositories. A model without a pin is served
+	// ModelPins pins models to config registry projects, or to repositories
+	// (deprecated). A model without a pin is served
 	// only from the tinfoil-inference config registry project that the
 	// catalog names for it, which its replicas are verified against; a
 	// request for any other model fails with ErrConfiguration without
@@ -65,10 +66,26 @@ type GatewayOptions struct {
 	Catalog func() Catalog
 }
 
-// ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest]. The pin
-// names a GitHub repository only, as a RepoPin does: a replica that attests
-// through a config registry project of the same name doesn't satisfy it.
+// ModelPin pins a model to a config registry project, which its replicas are
+// verified against. A pin names exactly one of Project and Repo; one that
+// names both or neither is an ErrConfiguration error at construction.
 type ModelPin struct {
+	// Project is a config registry project,
+	// tinfoil-inference/name[@revision][@sha256:digest]. Replicas are
+	// verified against the complete reference in Tinfoil's public registry,
+	// as a ProjectPin without RegistryIDs is: a replica that attests through a
+	// GitHub repository of the same name doesn't satisfy it. A request fails
+	// with ErrAttestation, before any replica is contacted, when the catalog
+	// names another project for the model.
+	Project string
+	// Repo is a GitHub repository, tinfoilsh/name[@tag][@sha256:digest],
+	// which replicas are verified against as a RepoPin is: a replica that
+	// attests through a config registry project of the same name doesn't
+	// satisfy it.
+	//
+	// Deprecated: a repository pin matches only v2 collateral, while
+	// Tinfoil's model enclaves attest through tinfoil-inference projects. Use
+	// Project. Repo will be removed with v2.
 	Repo string
 	// Policy is the pin's verification policy: nil inherits
 	// GatewayOptions.Policy, and non-nil replaces it entirely, so a field that
@@ -135,7 +152,7 @@ func unverifiedGatewayHTTPClient(opts *GatewayOptions) (*GatewayHTTPClient, erro
 	}
 	pins := make(map[string]gateway.ModelPin, len(opts.ModelPins))
 	for model, pin := range opts.ModelPins {
-		pins[model] = gateway.ModelPin{Repo: pin.Repo, Policy: pin.Policy}
+		pins[model] = gateway.ModelPin{Project: pin.Project, Repo: pin.Repo, Policy: pin.Policy}
 	}
 	gatewayTransport, err := gateway.NewTransport(gateway.Config{
 		BaseURL:           baseURL,

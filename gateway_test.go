@@ -42,14 +42,14 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 					if req.URL.String() == tc.root+"catalog" {
 						return &http.Response{
 							StatusCode: http.StatusOK,
-							Body:       io.NopCloser(strings.NewReader(`{"m": {"repo": "tinfoilsh/m", "hosts": ["replica.example"]}}`)),
+							Body:       io.NopCloser(strings.NewReader(`{"m": {"project": "tinfoil-inference/m", "hosts": ["replica.example"]}}`)),
 							Request:    req,
 						}, nil
 					}
 					return nil, errors.New("no replica in this test")
 				})
 				gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{
-					ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m"}},
+					ModelPins: map[string]ModelPin{"m": {Project: "tinfoil-inference/m"}},
 					URL:       tc.gatewayURL,
 				})
 				require.NoError(t, err)
