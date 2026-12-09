@@ -49,7 +49,12 @@ const (
 const (
 	// HPKEItemID is the id of the HPKE key item that EHBP requires.
 	HPKEItemID = document.CryptoMaterialIDHPKE
-	// HPKEPQItemID is the id of the optional post-quantum HPKE key item.
+	// HPKEPQItemID is the id of the optional post-quantum HPKE key item. The
+	// verifier checks only the size of a key in a known format, and accepts
+	// an hpke-pq item in any format. The native caller MUST reject, as an
+	// attestation error under either transport, an hpke-pq item in any format
+	// but HPKEKeyMLKEM768X25519Format, and MUST run the FIPS 203 Section 7.2
+	// encapsulation key check on the hpke-pq key before it seals to it.
 	HPKEPQItemID = document.CryptoMaterialIDHPKEPQ
 )
 

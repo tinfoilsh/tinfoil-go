@@ -232,7 +232,10 @@ func HPKEPublicKeyItem(items []document.CryptoMaterialItem) (key, format string,
 // HPKEPQPublicKey returns the endorsed post-quantum HPKE public key: the data
 // of the id=hpke-pq crypto_material entry, in KeyMLKEM768X25519HPKEV1Format,
 // whose KEM is MLKEM768-X25519. ok is false if the document endorses no such
-// entry, including an hpke-pq entry in another format.
+// entry, including an hpke-pq entry in another format, so ok=false doesn't
+// mean that the document has no hpke-pq item. A caller that binds a channel
+// to the keys rejects an hpke-pq item in another format, which
+// CryptoMaterial shows, rather than treating it as absent.
 func (v *VerifiedFacts) HPKEPQPublicKey() (key string, ok bool) {
 	return v.CryptoMaterialData(document.CryptoMaterialIDHPKEPQ, document.KeyMLKEM768X25519HPKEV1Format)
 }

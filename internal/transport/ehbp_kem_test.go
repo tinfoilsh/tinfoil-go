@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,12 @@ type kemEnclave struct {
 	encs     [][]byte
 	opened   []string
 	identity *ehbpidentity.Identity
+	// discovery, when set, is the identity whose key configs the enclave
+	// advertises instead of its own.
+	discovery *ehbpidentity.Identity
+	// fail, when set, answers a request instead of the enclave when it
+	// returns true. Set both before the first request.
+	fail func(w http.ResponseWriter, enc []byte) bool
 }
 
 func newKEMEnclave(t *testing.T, id *ehbpidentity.Identity) *kemEnclave {
@@ -58,7 +65,14 @@ func newKEMEnclave(t *testing.T, id *ehbpidentity.Identity) *kemEnclave {
 		if r.URL.Path == ehbpprotocol.KeysPath {
 			// The enclave advertises its key configs, X25519 first, as an
 			// enclave in transition does.
-			id.ConfigHandler(w, r)
+			advertised := id
+			if k.discovery != nil {
+				advertised = k.discovery
+			}
+			advertised.ConfigHandler(w, r)
+			return
+		}
+		if k.fail != nil && k.fail(w, enc) {
 			return
 		}
 		opened.ServeHTTP(w, r)
@@ -256,4 +270,111 @@ func TestEHBPRequiresTheHPKEItem(t *testing.T) {
 			require.NotNil(t, rt)
 		})
 	}
+}
+
+// No failure of a request sealed to the hpke-pq key leads to sealing to the
+// hpke key: not an error response, including a key config mismatch, which
+// verifies the enclave again and retries, nor a network error or a response
+// that doesn't decrypt. Every attempt, the retry after re-verification
+// included, carries a 1120-byte encapsulated key, and none an X25519 one.
+func TestEHBPNeverFallsBackFromTheHPKEPQKey(t *testing.T) {
+	id, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	items := []document.CryptoMaterialItem{
+		{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: classicalKeyHex(t, id)},
+		{ID: document.CryptoMaterialIDHPKEPQ, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: id.MarshalPublicKeyHex()},
+	}
+	hybridOnly := func(respond func(w http.ResponseWriter)) func(http.ResponseWriter, []byte) bool {
+		return func(w http.ResponseWriter, enc []byte) bool {
+			if len(enc) != 1120 {
+				return false
+			}
+			respond(w)
+			return true
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		respond     func(w http.ResponseWriter)
+		reverifying bool
+	}{
+		{"key config mismatch", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", ehbpprotocol.ProblemJSONMediaType)
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			w.Write([]byte(`{"type":"` + ehbpprotocol.KeyConfigProblemType + `","title":"key configuration mismatch"}`))
+		}, true},
+		{"bad request", func(w http.ResponseWriter) { http.Error(w, "bad request", http.StatusBadRequest) }, false},
+		{"server error", func(w http.ResponseWriter) { http.Error(w, "unavailable", http.StatusServiceUnavailable) }, false},
+		{"network error", func(w http.ResponseWriter) {
+			conn, _, err := w.(http.Hijacker).Hijack()
+			if err == nil {
+				conn.Close()
+			}
+		}, false},
+		{"response that doesn't decrypt", func(w http.ResponseWriter) {
+			w.Header().Set(ehbpprotocol.ResponseNonceHeader, strings.Repeat("ab", 32))
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte{0, 0, 0, 32})
+			w.Write(make([]byte, 32))
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKEMEnclave(t, id)
+			k.fail = hybridOnly(tc.respond)
+			var verifications atomic.Int32
+			report := verifytest.NewReport(verifytest.Fields{FreshnessExpiresAt: time.Now().Add(time.Hour), CryptoMaterial: items})
+			e := enclave.NewForTest("enclave.example", func() (*verify.VerificationReport, error) {
+				verifications.Add(1)
+				return report, nil
+			}, nil)
+			// The replay layer that the clients put above the transport
+			// verifies the enclave again after a key rejection and retries.
+			tr := WithReplay(&Transport{enclave: e, mode: ehbpMode{}}, IsKeyRejection)
+
+			req, err := http.NewRequest(http.MethodPost, k.URL+"/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+			require.NoError(t, err)
+			resp, err := tr.RoundTrip(req)
+			if err == nil {
+				body, readErr := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				require.True(t, readErr != nil || resp.StatusCode >= 400, "the request fails: %d %s", resp.StatusCode, body)
+			}
+
+			k.mu.Lock()
+			defer k.mu.Unlock()
+			require.NotEmpty(t, k.encs)
+			for i, enc := range k.encs {
+				require.Len(t, enc, 1120, "attempt %d is sealed to the hpke-pq key", i)
+			}
+			require.Empty(t, k.opened, "no request is sealed to the hpke key")
+			if tc.reverifying {
+				require.Len(t, k.encs, 2, "the retry after re-verification is sealed to the hpke-pq key too")
+				require.Equal(t, int32(2), verifications.Load())
+			}
+		})
+	}
+}
+
+// An enclave whose discovery lists an X25519 config first and then a hybrid
+// config other than its attested hpke-pq key is sealed to with the attested
+// key: discovery is never consulted.
+func TestEHBPSealsToTheAttestedHPKEPQKeyAgainstDiscovery(t *testing.T) {
+	id, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	other, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	require.NotEqual(t, id.MarshalPublicKeyHex(), other.MarshalPublicKeyHex())
+	config, err := other.MarshalConfig()
+	require.NoError(t, err)
+	require.Equal(t, ehbpidentity.KEMX25519, uint16(config[1])<<8|uint16(config[2]), "discovery lists X25519 first")
+
+	k := newKEMEnclave(t, id)
+	k.discovery = other
+	tr := ehbpTransportForItems(ehbpMode{},
+		document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: classicalKeyHex(t, id)},
+		document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKEPQ, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: id.MarshalPublicKeyHex()},
+	)
+	resp, err := postSealed(t, tr, k.URL)
+	require.NoError(t, err)
+	requireOpened(t, k, resp, 1120)
 }
