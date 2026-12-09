@@ -191,11 +191,42 @@ func (v *VerifiedFacts) TLSPublicKeyFP() (fp string, ok bool) {
 	return v.CryptoMaterialData(document.CryptoMaterialIDTLS, document.KeySPKIFPSHA256V1Format)
 }
 
-// HPKEPublicKey returns the endorsed HPKE public key: the id=hpke
-// crypto_material entry in KeyX25519HPKEV1Format. ok is false if the
-// document endorses no such entry, including an hpke entry in another format.
+// HPKEPublicKey returns the endorsed HPKE public key: the data of the id=hpke
+// crypto_material entry in either HPKE key format, KeyX25519HPKEV1Format or
+// KeyMLKEM768X25519HPKEV1Format. ok is false if the document endorses no such
+// entry, including an hpke entry in another format. HPKEPublicKeyFormat
+// returns the key's format, which names the KEM that seals to it.
 func (v *VerifiedFacts) HPKEPublicKey() (key string, ok bool) {
-	return v.CryptoMaterialData(document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format)
+	if v == nil {
+		return "", false
+	}
+	key, _, ok = HPKEPublicKeyItem(v.cryptoMaterial)
+	return key, ok
+}
+
+// HPKEPublicKeyFormat returns the format of the key that HPKEPublicKey
+// returns: KeyX25519HPKEV1Format, whose KEM is DHKEM(X25519, HKDF-SHA256), or
+// KeyMLKEM768X25519HPKEV1Format, whose KEM is MLKEM768-X25519. ok is false
+// exactly when HPKEPublicKey's is.
+func (v *VerifiedFacts) HPKEPublicKeyFormat() (format string, ok bool) {
+	if v == nil {
+		return "", false
+	}
+	_, format, ok = HPKEPublicKeyItem(v.cryptoMaterial)
+	return format, ok
+}
+
+// HPKEPublicKeyItem returns the data and format of the id=hpke item among
+// endorsed key items when its format is one of the HPKE key formats; ok is
+// false otherwise. It is exported so that a caller holding its own record of
+// a verification reuses this lookup rather than reimplementing it.
+func HPKEPublicKeyItem(items []document.CryptoMaterialItem) (key, format string, ok bool) {
+	for _, format := range []string{document.KeyX25519HPKEV1Format, document.KeyMLKEM768X25519HPKEV1Format} {
+		if key, ok := CryptoMaterialData(items, document.CryptoMaterialIDHPKE, format); ok {
+			return key, format, true
+		}
+	}
+	return "", "", false
 }
 
 // CryptoMaterialData returns the endorsed lowercase-hex data for exactly id

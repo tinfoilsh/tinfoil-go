@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -313,6 +314,67 @@ func TestParseRejectsMalformedKeyMaterial(t *testing.T) {
 	require.NotEqual(t, docBytes, short)
 	_, err := Parse(short, nonce)
 	assert.ErrorContains(t, err, "must be 32 bytes")
+}
+
+func TestParseChecksHPKEKeySizeByFormat(t *testing.T) {
+	nonce := testNonce()
+	_, docBytes := buildTestDocument(t, nonce)
+	x25519Item := `{"id":"hpke","format":"` + KeyX25519HPKEV1Format + `","data":"` + hex.EncodeToString(bytes.Repeat([]byte{0xbb}, 32)) + `"}`
+	// parseWithHPKE parses a document whose hpke item has format and size
+	// bytes of data. Parse checks an item's size before the section's hash,
+	// so a rejected item needs no rebuilt hash; an accepted one is built.
+	parseWithHPKE := func(format string, size int) (*Document, error) {
+		data := hex.EncodeToString(bytes.Repeat([]byte{0xbb}, size))
+		tampered := mutateCryptoSection(t, docBytes, func(section []byte) []byte {
+			item := `{"id":"hpke","format":"` + format + `","data":"` + data + `"}`
+			return bytes.Replace(section, []byte(x25519Item), []byte(item), 1)
+		})
+		require.NotEqual(t, docBytes, tampered)
+		if _, err := Parse(tampered, nonce); err != nil && !strings.Contains(err.Error(), "crypto_material hash does not match") {
+			return nil, err
+		}
+		items := testCryptoMaterial()
+		items[1] = CryptoMaterialItem{ID: CryptoMaterialIDHPKE, Format: format, Data: data}
+		built, err := Build(BuildInput{Nonce: nonce, CryptoMaterial: items}, fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), nil))
+		require.NoError(t, err)
+		return Parse(built, nonce)
+	}
+
+	// Each HPKE key format's data has the exact size of its KEM's public key.
+	for _, tc := range []struct {
+		format string
+		size   int
+		err    string
+	}{
+		{KeyMLKEM768X25519HPKEV1Format, 1216, ""},
+		{KeyMLKEM768X25519HPKEV1Format, 1184, "must be 1216 bytes"},
+		{KeyMLKEM768X25519HPKEV1Format, 1217, "must be 1216 bytes"},
+		{KeyMLKEM768X25519HPKEV1Format, 32, "must be 1216 bytes"},
+		{KeyX25519HPKEV1Format, 1216, "must be 32 bytes"},
+		{KeyX25519HPKEV1Format, 31, "must be 32 bytes"},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.format, tc.size), func(t *testing.T) {
+			doc, err := parseWithHPKE(tc.format, tc.size)
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			hpke, ok := doc.CryptoMaterialItem(CryptoMaterialIDHPKE)
+			require.True(t, ok)
+			assert.Equal(t, tc.format, hpke.Format)
+			assert.Len(t, hpke.Data, 2*tc.size)
+		})
+	}
+
+	// An hpke item in a format that the verifier doesn't know keeps the
+	// generic rules: the verifier preserves it, and the consumer that binds
+	// a channel to the item rejects its format.
+	doc, err := parseWithHPKE("https://example.com/key/v9", 7)
+	require.NoError(t, err)
+	hpke, ok := doc.CryptoMaterialItem(CryptoMaterialIDHPKE)
+	require.True(t, ok)
+	assert.Equal(t, "https://example.com/key/v9", hpke.Format)
 }
 
 func TestParseRejectsUppercaseHex(t *testing.T) {
