@@ -56,8 +56,10 @@ type gatewayPolicy struct {
 	verifier *verify.Verifier
 }
 
-// pinnedModel is a ModelPin with the verifier that its policy selects.
+// pinnedModel is a ModelPin with the verifier that its policy selects. It
+// names exactly one of project and repo.
 type pinnedModel struct {
+	project  string
 	repo     string
 	verifier *verify.Verifier
 }
@@ -71,13 +73,21 @@ func newGatewayPolicy(modelPins map[string]ModelPin, policy verify.Policy) (gate
 	}
 	p := gatewayPolicy{pins: make(map[string]pinnedModel, len(modelPins)), verifier: v}
 	for model, pin := range modelPins {
-		if strings.TrimSpace(model) == "" || !strings.HasPrefix(pin.Repo, trustedRepoOwner) {
+		if strings.TrimSpace(model) == "" {
+			return gatewayPolicy{}, fmt.Errorf("model pin names an empty model")
+		}
+		switch {
+		case (pin.Project == "") == (pin.Repo == ""):
+			return gatewayPolicy{}, fmt.Errorf("model pin %q must name exactly one of a project and a repository", model)
+		case pin.Project != "" && !strings.HasPrefix(pin.Project, trustedProjectNamespace):
+			return gatewayPolicy{}, fmt.Errorf("model pin %q project %q must belong to %s", model, pin.Project, trustedProjectNamespace)
+		case pin.Repo != "" && !strings.HasPrefix(pin.Repo, trustedRepoOwner):
 			return gatewayPolicy{}, fmt.Errorf("model pin %q repository %q must belong to %s", model, pin.Repo, trustedRepoOwner)
 		}
-		if _, _, _, err := verify.ParseReference(pin.Repo); err != nil {
+		if _, _, _, err := verify.ParseReference(pin.Project + pin.Repo); err != nil {
 			return gatewayPolicy{}, fmt.Errorf("model %q: %w", model, err)
 		}
-		pinned := pinnedModel{repo: pin.Repo, verifier: v}
+		pinned := pinnedModel{project: pin.Project, repo: pin.Repo, verifier: v}
 		if pin.Policy != nil {
 			if pinned.verifier, err = verify.NewVerifier(nil, *pin.Policy); err != nil {
 				return gatewayPolicy{}, fmt.Errorf("model %q verification policy: %w", model, err)
@@ -96,6 +106,15 @@ func (p *gatewayPolicy) resolve(model string, catalog Catalog) ([]string, replic
 			return nil, replica{}, errs.Configuration(fmt.Errorf("model %q is not pinned and has no valid bare %s project with replicas in the gateway catalog", model, trustedProjectNamespace))
 		}
 		return entry.Hosts, replica{ref: entry.Project, model: model}, nil
+	}
+	if pin.project != "" {
+		if !entry.trustedProject() {
+			return nil, replica{}, errs.Configuration(fmt.Errorf("model %q has no valid bare %s project with replicas in the gateway catalog", model, trustedProjectNamespace))
+		}
+		if project, _, _ := strings.Cut(pin.project, "@"); entry.Project != project {
+			return nil, replica{}, errs.Attestation(fmt.Errorf("model %q: expected project %q, gateway offered %q", model, project, entry.Project))
+		}
+		return entry.Hosts, replica{ref: pin.project, model: model}, nil
 	}
 	if !entry.trustedRepo() {
 		return nil, replica{}, errs.Configuration(fmt.Errorf("model %q has no valid bare %s repository with replicas in the gateway catalog", model, trustedRepoOwner))
@@ -120,10 +139,11 @@ func (p *gatewayPolicy) verifierFor(r replica) *verify.Verifier {
 // verified independently, each under its own pin's policy.
 type replica struct{ host, ref, model string }
 
-// pin is what a replica of r is verified against: the catalog's project for
-// a model without a pin, and the pinned repository alone for a pinned model.
-// A registry project that is named like the pinned repository doesn't satisfy
-// the pin, because the two namespaces have unrelated owners.
+// pin is what a replica of r is verified against: the pinned project, or the
+// catalog's project for a model without a pin, in Tinfoil's public registry;
+// or the pinned repository alone. Neither is satisfied by collateral for the
+// other namespace under the same name, because the two namespaces have
+// unrelated owners.
 func (r replica) pin() verify.Pin {
 	if strings.HasPrefix(r.ref, trustedProjectNamespace) {
 		return verify.Pin{Project: r.ref}
@@ -131,11 +151,14 @@ func (r replica) pin() verify.Pin {
 	return verify.Pin{Repo: r.ref}
 }
 
-// ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest]. A nil
-// Policy inherits the gateway's; a non-nil one replaces it.
+// ModelPin pins a model to exactly one of a config registry project,
+// tinfoil-inference/name[@revision][@sha256:digest], and a repository,
+// tinfoilsh/name[@tag][@sha256:digest]. A nil Policy inherits the gateway's;
+// a non-nil one replaces it.
 type ModelPin struct {
-	Repo   string
-	Policy *verify.Policy
+	Project string
+	Repo    string
+	Policy  *verify.Policy
 }
 
 // Config configures a Transport.
@@ -146,7 +169,8 @@ type Config struct {
 	// Catalog is read on every request; nil fetches it from the gateway on
 	// first use and refreshes it every catalogRefreshInterval.
 	Catalog func() Catalog
-	// ModelPins names the models that are served from a pinned repository.
+	// ModelPins names the models that are served from a pinned project or
+	// repository.
 	ModelPins map[string]ModelPin
 	// Policy is the verification policy for pins that set none.
 	Policy verify.Policy

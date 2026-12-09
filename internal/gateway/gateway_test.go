@@ -745,32 +745,36 @@ func TestUnpinnedModelIsVerifiedAgainstItsCatalogProject(t *testing.T) {
 	}
 }
 
-// A pinned model's replicas are verified against the pinned repository
-// alone. A document's collateral format selects which half of the pin
-// applies, so a replica whose document is in the registry (v3) format fails a
-// repository pin before any of its entries are examined, and so before the
-// request body is read, whatever project its entries name. A document in the
-// repository (v2) format gets past the pin to the repository's own provenance
-// checks, which these documents, without entries, then fail. Before, the pin
-// also named a project of the repository's name, so a registry-format
-// document went on to the project's config checks.
-func TestPinnedModelRefusesRegistryFormatCollateral(t *testing.T) {
-	const model, repo, host = "pinned", "tinfoilsh/pinned", "a.example"
+// A pinned model's replicas are verified against the pinned project or
+// repository alone. A document's collateral format selects which half of the
+// pin applies, so a replica whose document is in the other namespace's format
+// fails the pin before any of its entries are examined, and so before the
+// request body is read, whatever its entries name. A document in the pinned
+// namespace's format gets past the pin to that namespace's own checks, which
+// these documents, without entries, then fail. A repository pin used to name
+// a project of the repository's name too, so a registry-format document went
+// on to the project's config checks.
+func TestPinnedModelRefusesTheOtherNamespacesCollateralFormat(t *testing.T) {
+	const model, host = "pinned", "a.example"
+	const repo, project = "tinfoilsh/pinned", "tinfoil-inference/pinned"
 	for _, tc := range []struct {
 		name, format, want string
+		pin                ModelPin
 	}{
-		{"registry format", collateral.FormatV3, "only a GitHub repository is pinned"},
-		{"repository format", collateral.FormatV2, collateral.SigstoreCodeV1Format},
+		{"repository pin, registry format", collateral.FormatV3, "only a GitHub repository is pinned", ModelPin{Repo: repo}},
+		{"repository pin, repository format", collateral.FormatV2, collateral.SigstoreCodeV1Format, ModelPin{Repo: repo}},
+		{"project pin, repository format", collateral.FormatV2, "only a registry project is pinned", ModelPin{Project: project}},
+		{"project pin, registry format", collateral.FormatV3, collateral.ConfigID, ModelPin{Project: project}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				original := http.DefaultTransport
 				defer func() { http.DefaultTransport = original }()
-				var fetched []string
+				fetches := 0
 				http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					require.Equal(t, http.MethodGet, req.Method, "only attestation is fetched")
 					require.Equal(t, host, req.URL.Query().Get("enclave"))
-					fetched = append(fetched, req.URL.Query().Get("enclave"))
+					fetches++
 					nonce, err := hex.DecodeString(req.URL.Query().Get("nonce"))
 					require.NoError(t, err)
 					raw, err := document.Build(document.BuildInput{Nonce: nonce, CollateralFormat: tc.format}, func([64]byte) (string, []byte, error) {
@@ -781,9 +785,9 @@ func TestPinnedModelRefusesRegistryFormatCollateral(t *testing.T) {
 				})
 				tr, err := NewTransport(Config{
 					BaseURL:   "https://gateway.example/",
-					ModelPins: map[string]ModelPin{model: {Repo: repo}},
+					ModelPins: map[string]ModelPin{model: tc.pin},
 					Catalog: func() Catalog {
-						return Catalog{model: {Repo: repo, Project: trustedProjectNamespace + "pinned", Hosts: []string{host}}}
+						return Catalog{model: {Repo: repo, Project: project, Hosts: []string{host}}}
 					},
 				})
 				require.NoError(t, err)
@@ -795,8 +799,139 @@ func TestPinnedModelRefusesRegistryFormatCollateral(t *testing.T) {
 				_, err = tr.RoundTrip(req)
 				require.ErrorIs(t, err, errs.ErrAttestation)
 				require.ErrorContains(t, err, tc.want)
-				require.NotEmpty(t, fetched, "the replica's attestation is fetched")
+				require.NotZero(t, fetches, "the replica's attestation is fetched")
 			})
+		})
+	}
+}
+
+// A pin names exactly one of a project of the trusted namespace and a
+// repository of the trusted owner, as a well-formed reference.
+func TestNewGatewayPolicyRefusesInvalidPins(t *testing.T) {
+	for name, pin := range map[string]ModelPin{
+		"both":                       {Project: "tinfoil-inference/m", Repo: "tinfoilsh/m"},
+		"neither":                    {},
+		"project outside namespace":  {Project: "tinfoilsh/m"},
+		"project of another org":     {Project: "acme/m"},
+		"malformed project":          {Project: "tinfoil-inference/m@"},
+		"malformed project digest":   {Project: "tinfoil-inference/m@sha256:bad"},
+		"repository outside owner":   {Repo: "acme/m"},
+		"repository in project form": {Repo: "tinfoil-inference/m"},
+		"malformed repository":       {Repo: "tinfoilsh/m@"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := newGatewayPolicy(map[string]ModelPin{"m": pin}, verify.Policy{})
+			require.Error(t, err)
+			_, err = NewTransport(Config{BaseURL: "https://gateway.example/", ModelPins: map[string]ModelPin{"m": pin}})
+			require.ErrorIs(t, err, errs.ErrConfiguration)
+		})
+	}
+	_, err := newGatewayPolicy(map[string]ModelPin{" ": {Project: "tinfoil-inference/m"}}, verify.Policy{})
+	require.Error(t, err, "an empty model name")
+}
+
+// A model pinned to a project is served only from the project that the
+// catalog names for it, and its replicas are verified against the complete
+// pinned reference under the pin's policy.
+func TestProjectPinIsVerifiedAgainstItsCompleteReference(t *testing.T) {
+	digest := strings.Repeat("ab", 32)
+	pinned := "tinfoil-inference/pinned@v1@sha256:" + digest
+	p, err := newGatewayPolicy(map[string]ModelPin{
+		"pinned":    {Project: pinned, Policy: &verify.Policy{FreshnessMaxAge: time.Minute}},
+		"bare":      {Project: "tinfoil-inference/bare"},
+		"repo-only": {Project: "tinfoil-inference/repo-only"},
+		"missing":   {Project: "tinfoil-inference/missing"},
+		"elsewhere": {Project: "tinfoil-inference/elsewhere"},
+	}, verify.Policy{})
+	require.NoError(t, err)
+	hosts := []string{"a.example"}
+	catalog := Catalog{
+		"pinned":    {Repo: "tinfoilsh/pinned", Project: "tinfoil-inference/pinned", Hosts: hosts},
+		"bare":      {Project: "tinfoil-inference/bare", Hosts: hosts},
+		"unpinned":  {Project: "tinfoil-inference/bare", Hosts: hosts},
+		"repo-only": {Repo: "tinfoilsh/repo-only", Hosts: hosts},
+		"elsewhere": {Project: "tinfoil-inference/other", Hosts: hosts},
+	}
+	got, r, err := p.resolve("pinned", catalog)
+	require.NoError(t, err)
+	require.Equal(t, hosts, got)
+	require.Equal(t, verify.Pin{Project: pinned}, r.pin(), "the revision and digest are pinned, and the catalog's repository is not used")
+	require.Equal(t, pinned, r.ref, "replicas report the pinned reference")
+	require.Equal(t, time.Minute, p.verifierFor(r).FreshnessMaxAge(), "under the pin's policy")
+
+	// A project pin and the unpinned path for the same project are cached
+	// and verified independently, each under its own policy.
+	_, bare, err := p.resolve("bare", catalog)
+	require.NoError(t, err)
+	_, unpinned, err := p.resolve("unpinned", catalog)
+	require.NoError(t, err)
+	require.Equal(t, bare.pin(), unpinned.pin())
+	require.NotEqual(t, bare, unpinned)
+	require.Same(t, p.verifier, p.verifierFor(unpinned))
+
+	for _, model := range []string{"repo-only", "missing"} {
+		_, _, err := p.resolve(model, catalog)
+		require.ErrorIs(t, err, errs.ErrConfiguration, model)
+	}
+	_, _, err = p.resolve("elsewhere", catalog)
+	require.ErrorIs(t, err, errs.ErrAttestation)
+	require.ErrorContains(t, err, `model "elsewhere": expected project "tinfoil-inference/elsewhere", gateway offered "tinfoil-inference/other"`)
+}
+
+// A catalog that names another project or repository than a pin refuses the
+// model before any replica is used or contacted, even one already verified.
+func TestPinMismatchRefusesACachedReplica(t *testing.T) {
+	for name, tc := range map[string]struct {
+		pin              ModelPin
+		matches, differs CatalogEntry
+	}{
+		"project": {
+			ModelPin{Project: "tinfoil-inference/m"},
+			CatalogEntry{Project: "tinfoil-inference/m", Hosts: []string{"a.example"}},
+			CatalogEntry{Project: "tinfoil-inference/other", Hosts: []string{"a.example"}},
+		},
+		"repository": {
+			ModelPin{Repo: "tinfoilsh/m"},
+			CatalogEntry{Repo: "tinfoilsh/m", Hosts: []string{"a.example"}},
+			CatalogEntry{Repo: "tinfoilsh/other", Hosts: []string{"a.example"}},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			policy, err := newGatewayPolicy(map[string]ModelPin{"m": tc.pin}, verify.Policy{})
+			require.NoError(t, err)
+			entry := tc.matches
+			builds, verifications, sent := 0, 0, 0
+			tr := &Transport{
+				policy:  policy,
+				catalog: func(context.Context) (Catalog, error) { return Catalog{"m": entry}, nil },
+				build: func(replica) (*verifiedReplicaTransport, error) {
+					builds++
+					return &verifiedReplicaTransport{
+						transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+							sent++
+							return newResponse(http.StatusNoContent, ""), nil
+						}),
+						ensureVerified: func(context.Context) (*verify.VerificationReport, error) {
+							verifications++
+							return nil, nil
+						},
+					}, nil
+				},
+			}
+			_, err = tr.EnsureVerified(t.Context(), "m")
+			require.NoError(t, err)
+			require.Equal(t, 1, builds)
+			entry = tc.differs
+			_, err = tr.EnsureVerified(t.Context(), "m")
+			require.ErrorIs(t, err, errs.ErrAttestation)
+			req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
+			require.NoError(t, err)
+			req.Header.Set("Content-Type", "application/json")
+			_, err = tr.RoundTrip(req)
+			require.ErrorIs(t, err, errs.ErrAttestation)
+			require.Equal(t, 1, builds, "no replica is contacted")
+			require.Equal(t, 1, verifications, "the cached replica isn't used")
+			require.Zero(t, sent, "no body is sent")
 		})
 	}
 }
