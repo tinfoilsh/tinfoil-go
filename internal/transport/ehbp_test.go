@@ -1,6 +1,8 @@
 package transport
 
 import (
+	"crypto/ecdh"
+	"crypto/hpke"
 	"errors"
 	"io"
 	"net/http"
@@ -168,47 +170,90 @@ func TestEHBPRefusesARedirectToASealedRequest(t *testing.T) {
 	}
 }
 
-// A response that fails EHBP's authentication is an attestation error,
-// whether the round trip finds it or a read of the body does.
+// sealedResponse returns a response to a nonce-bearing request whose body is
+// a single frame: a length prefix that announces 16 bytes, then frame.
+func sealedResponse(frame string) *http.Response {
+	resp := testResponse()
+	resp.Header.Set(ehbpprotocol.ResponseNonceHeader, strings.Repeat("00", 32))
+	resp.Body = io.NopCloser(strings.NewReader("\x00\x00\x00\x10" + frame))
+	return resp
+}
+
+// A response that fails EHBP's authentication before its first chunk
+// authenticates is an attestation error from the round trip, which returns no
+// response: EHBP holds a response back until its first chunk authenticates.
 func TestEHBPAuthenticationFailureIsAnAttestationError(t *testing.T) {
 	key := strings.Repeat("01", 32)
 	for name, respond := range map[string]func() *http.Response{
-		"missing nonce": testResponse,
-		"chunk that doesn't decrypt": func() *http.Response {
-			resp := testResponse()
-			resp.Header.Set(ehbpprotocol.ResponseNonceHeader, strings.Repeat("00", 32))
-			resp.Body = io.NopCloser(strings.NewReader("\x00\x00\x00\x10" + strings.Repeat("x", 16)))
-			return resp
-		},
+		"missing nonce":              testResponse,
+		"chunk that doesn't decrypt": func() *http.Response { return sealedResponse(strings.Repeat("x", 16)) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			next := roundTripFunc(func(*http.Request) (*http.Response, error) { return respond(), nil })
 			sealing := newTestTransport(t, testState(time.Now().Add(time.Hour), key), nil, ehbpMode{next: next})
 			resp, err := sealing.RoundTrip(newRequest(t, http.MethodPost, "https://enclave.example/v1/chat/completions", strings.NewReader(`{}`)))
-			if err == nil {
-				defer resp.Body.Close()
-				_, err = io.ReadAll(resp.Body)
-			}
+			require.Nil(t, resp)
 			testutil.RequireCategory(t, err, errs.ErrAttestation)
 		})
 	}
 }
 
-// A response body that ends inside a chunk, which the network can cause, is a
-// network error.
+// A response body that ends inside its first chunk, which the network can
+// cause, is a network error from the round trip.
 func TestEHBPTruncatedBodyIsANetworkError(t *testing.T) {
 	key := strings.Repeat("01", 32)
-	next := roundTripFunc(func(*http.Request) (*http.Response, error) {
-		resp := testResponse()
-		resp.Header.Set(ehbpprotocol.ResponseNonceHeader, strings.Repeat("00", 32))
-		resp.Body = io.NopCloser(strings.NewReader("\x00\x00\x00\x10xx"))
-		return resp, nil
-	})
+	next := roundTripFunc(func(*http.Request) (*http.Response, error) { return sealedResponse("xx"), nil })
 	sealing := newTestTransport(t, testState(time.Now().Add(time.Hour), key), nil, ehbpMode{next: next})
 	resp, err := sealing.RoundTrip(newRequest(t, http.MethodPost, "https://enclave.example/v1/chat/completions", strings.NewReader(`{}`)))
-	require.NoError(t, err)
-	defer resp.Body.Close()
-	_, err = io.ReadAll(resp.Body)
+	require.Nil(t, resp)
 	testutil.RequireCategory(t, err, errs.ErrNetwork)
 	require.Equal(t, ehbpprotocol.FramingTruncated, ehbpprotocol.CodeOf(err))
+}
+
+// appendedBody is a response body that reads body and then tail, and closes
+// body.
+type appendedBody struct {
+	io.Reader
+	body io.Closer
+}
+
+func (b *appendedBody) Close() error { return b.body.Close() }
+
+// Once the first chunk authenticates, the round trip returns the response,
+// and a later chunk's failure is returned by a read of the body, classified as
+// it was before: an attestation error for a chunk that doesn't decrypt, and a
+// network error for a body that ends inside a chunk.
+func TestEHBPLaterChunkFailuresSurfaceWhileReading(t *testing.T) {
+	id, err := ehbpidentity.NewIdentityForKEM(hpke.DHKEM(ecdh.X25519()))
+	require.NoError(t, err)
+	k := newKEMEnclave(t, id)
+	for _, tc := range []struct {
+		name     string
+		tail     string
+		category error
+		code     ehbpprotocol.Code
+	}{
+		{"chunk that doesn't decrypt", "\x00\x00\x00\x10" + strings.Repeat("x", 16), errs.ErrAttestation, ehbpprotocol.AEADDecryptFailed},
+		{"body that ends inside a chunk", "\x00\x00\x00\x10xx", errs.ErrNetwork, ehbpprotocol.FramingTruncated},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			next := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				resp, err := http.DefaultTransport.RoundTrip(req)
+				if err == nil {
+					resp.Body = &appendedBody{io.MultiReader(resp.Body, strings.NewReader(tc.tail)), resp.Body}
+				}
+				return resp, err
+			})
+			tr := ehbpTransportForItems(ehbpMode{next: next}, document.CryptoMaterialItem{
+				ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: id.MarshalPublicKeyHex(),
+			})
+			resp, err := postSealed(t, tr, k.URL)
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, err := io.ReadAll(resp.Body)
+			require.Equal(t, `{"ok":true}`, string(body), "the authenticated first chunk is read")
+			testutil.RequireCategory(t, err, tc.category)
+			require.Equal(t, tc.code, ehbpprotocol.CodeOf(err))
+		})
+	}
 }
