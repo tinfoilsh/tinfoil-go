@@ -26,8 +26,6 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"golang.org/x/sync/errgroup"
-
 	"github.com/tinfoilsh/tinfoil-go/internal/cachesecret"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
@@ -43,7 +41,7 @@ const (
 	maxSealRedirects     = 3
 	maxRerouted          = 1024
 	maxMultipartBodySize = 64 << 20
-	// maxVerifyAhead bounds the replicas that one call verifies at a time in
+	// maxVerifyAhead bounds the replicas that a client verifies at a time in
 	// the background.
 	maxVerifyAhead = 4
 
@@ -210,6 +208,10 @@ type Transport struct {
 	enclaves sync.Map // replica to *verifiedReplicaTransport
 	mu       sync.Mutex
 	rerouted map[string]string // cache prefix to host
+	// queued are the replicas that wait for a background verification, and
+	// verifying counts the goroutines that run them. mu guards both.
+	queued    []*verifiedReplicaTransport
+	verifying int
 }
 
 func (t *Transport) enclave(r replica) (*verifiedReplicaTransport, error) {
@@ -458,18 +460,32 @@ func (t *Transport) verifyAhead(hosts []string, r replica, retry bool) {
 	if len(queue) == 0 {
 		return
 	}
-	go func() {
-		var group errgroup.Group
-		group.SetLimit(maxVerifyAhead)
-		for _, rt := range queue {
-			group.Go(func() error {
-				defer rt.ahead.Store(false)
-				// No caller's context applies; the verification bounds itself.
-				_, _ = rt.ensureVerified(context.Background())
-				return nil
-			})
+	t.mu.Lock()
+	t.queued = append(t.queued, queue...)
+	start := min(len(t.queued), maxVerifyAhead-t.verifying)
+	t.verifying += start
+	t.mu.Unlock()
+	for range start {
+		go t.verifyQueued()
+	}
+}
+
+// verifyQueued verifies the queued replicas until none is left.
+func (t *Transport) verifyQueued() {
+	for {
+		t.mu.Lock()
+		if len(t.queued) == 0 {
+			t.verifying--
+			t.mu.Unlock()
+			return
 		}
-	}()
+		rt := t.queued[0]
+		t.queued = t.queued[1:]
+		t.mu.Unlock()
+		// No caller's context applies; the verification bounds itself.
+		_, _ = rt.ensureVerified(context.Background())
+		rt.ahead.Store(false)
+	}
 }
 
 // rank orders hosts by rendezvous score for a cache prefix, or randomly without one.

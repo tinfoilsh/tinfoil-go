@@ -254,6 +254,47 @@ func TestConcurrentColdRequestsShareBackgroundVerifications(t *testing.T) {
 	})
 }
 
+// The bound on background verifications is the client's: a request for one
+// model and an EnsureVerified of another, cold at the same time, share it.
+func TestBackgroundVerificationsOfTwoModelsShareOneBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const other = "other-model"
+		hosts := exampleHosts(4 * maxVerifyAhead)
+		first, second := hosts[:len(hosts)/2], hosts[len(hosts)/2:]
+		g := newAheadGateway(t)
+		g.policy = gatewayPolicy{pins: map[string]pinnedModel{sealTestModel: {repo: "tinfoilsh/test"}, other: {repo: "tinfoilsh/other"}}}
+		g.catalog = staticCatalog(Catalog{
+			sealTestModel: {Repo: "tinfoilsh/test", Hosts: first},
+			other:         {Repo: "tinfoilsh/other", Hosts: second},
+		})
+		g.slow(hosts...)
+
+		results := make(chan error, 2)
+		go func() {
+			_, err := g.send("")
+			results <- err
+		}()
+		go func() {
+			_, err := g.EnsureVerified(context.Background(), other)
+			results <- err
+		}()
+		synctest.Wait()
+		now, _ := g.running()
+		require.Equal(t, 2, now, "each caller waits for one replica of its model")
+		require.NoError(t, <-results)
+		require.NoError(t, <-results)
+		synctest.Wait()
+		now, _ = g.running()
+		require.Equal(t, maxVerifyAhead, now, "the two calls share the client's bound")
+
+		time.Sleep(time.Duration(len(hosts)) * slowVerification)
+		synctest.Wait()
+		require.Equal(t, once(hosts...), g.fetched(), "every replica of both models is verified once")
+		_, peak := g.running()
+		require.Equal(t, maxVerifyAhead, peak)
+	})
+}
+
 // A replica that fails verification costs requests no wait and receives
 // none; the requests that pass it over retry it in the background, so that
 // it serves again once it verifies. With no replica verified, a request fails
