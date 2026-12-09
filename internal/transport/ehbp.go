@@ -55,18 +55,22 @@ func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, e
 // sealingKey returns the attested HPKE key that EHBP seals to, and its
 // format: the hpke-pq key when the document endorses one and hybrid is true,
 // meaning that the platform implements MLKEM768-X25519, and the hpke key
-// otherwise. The choice depends on the attested items alone; an hpke-pq key
-// that later fails to parse is an error, and never a reason to fall back to
-// the hpke key.
+// otherwise. ok is false when the document endorses no hpke key, even if it
+// endorses an hpke-pq key. The choice depends on the attested items alone; an
+// hpke-pq key that later fails to parse is an error, and never a reason to
+// fall back to the hpke key.
 func sealingKey(v *verify.VerifiedFacts, hybrid bool) (key, format string, ok bool) {
+	key, ok = v.HPKEPublicKey()
+	if !ok {
+		return "", "", false
+	}
+	format, _ = v.HPKEPublicKeyFormat()
 	if hybrid {
-		if key, ok := v.HPKEPQPublicKey(); ok {
-			return key, document.KeyMLKEM768X25519HPKEV1Format, true
+		if pq, ok := v.HPKEPQPublicKey(); ok {
+			return pq, document.KeyMLKEM768X25519HPKEV1Format, true
 		}
 	}
-	key, ok = v.HPKEPublicKey()
-	format, _ = v.HPKEPublicKeyFormat()
-	return key, format, ok
+	return key, format, true
 }
 
 // hpkeKEMs maps each HPKE key format to the KEM that seals to its keys.

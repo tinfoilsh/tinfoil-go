@@ -9,10 +9,11 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
-// Every document endorses a tls key and an hpke key, and may endorse an
-// hpke-pq key. A missing key or a key in another format is an attestation
-// error. validateTransportKeys runs as part of verification, before either
-// transport uses the keys, so the error is the same under both.
+// Every document endorses a tls key, and may endorse an hpke key and an
+// hpke-pq key. A key in another format is an attestation error.
+// validateTransportKeys runs as part of verification, before either transport
+// uses the keys, so the error is the same under both. A missing hpke key
+// passes here, so that TLS still works; EHBP rejects it when it seals.
 func TestVerifiedTransportKeys(t *testing.T) {
 	tls := document.CryptoMaterialItem{ID: "tls", Format: document.KeySPKIFPSHA256V1Format, Data: "tls-fingerprint"}
 	hpke := document.CryptoMaterialItem{ID: "hpke", Format: document.KeyX25519HPKEV1Format, Data: "hpke-key"}
@@ -25,8 +26,8 @@ func TestVerifiedTransportKeys(t *testing.T) {
 		wantHPKE string
 		wantErr  string
 	}{
-		{"no hpke item", []document.CryptoMaterialItem{tls}, "", `endorses no "hpke" key`},
-		{"hpke-pq item without an hpke item", []document.CryptoMaterialItem{tls, pq}, "", `endorses no "hpke" key`},
+		{"no hpke item", []document.CryptoMaterialItem{tls}, "", ""},
+		{"hpke-pq item without an hpke item", []document.CryptoMaterialItem{tls, pq}, "", ""},
 		{"X25519 hpke and hpke-pq", []document.CryptoMaterialItem{tls, hpke, pq}, "hpke-key", ""},
 		{"hpke-pq in the X25519 format", []document.CryptoMaterialItem{tls, hpke, {ID: "hpke-pq", Format: document.KeyX25519HPKEV1Format}}, "", `"hpke-pq" has format "` + document.KeyX25519HPKEV1Format + `"`},
 		{"hpke-pq in an unknown format", []document.CryptoMaterialItem{tls, hpke, {ID: "hpke-pq", Format: "unexpected"}}, "", `"hpke-pq" has format "unexpected"`},

@@ -237,3 +237,31 @@ func TestEHBPRejectsAKeyForAnotherKEM(t *testing.T) {
 	_, err = attestedIdentity(strings.Repeat("11", 32), "https://example.com/key/v9")
 	require.ErrorContains(t, err, "unknown format")
 }
+
+// A document without an hpke item is an attestation error under EHBP, even
+// when it endorses an hpke-pq key, and nothing is sent. The TLS transport
+// still binds to its TLS key.
+func TestEHBPRequiresTheHPKEItem(t *testing.T) {
+	id, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	tls := document.CryptoMaterialItem{ID: document.CryptoMaterialIDTLS, Format: document.KeySPKIFPSHA256V1Format, Data: strings.Repeat("ab", 32)}
+	for _, tc := range []struct {
+		name  string
+		items []document.CryptoMaterialItem
+	}{
+		{"TLS key only", []document.CryptoMaterialItem{tls}},
+		{"hpke-pq without hpke", []document.CryptoMaterialItem{tls, {ID: document.CryptoMaterialIDHPKEPQ, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: id.MarshalPublicKeyHex()}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKEMEnclave(t, id)
+			_, err := postSealed(t, ehbpTransportForItems(ehbpMode{}, tc.items...), k.URL)
+			require.ErrorIs(t, err, errs.ErrAttestation)
+			require.ErrorContains(t, err, "endorses no HPKE key")
+			require.Empty(t, k.paths, "nothing is sent")
+
+			rt, err := tlsMode{}.newRoundTripper(verifytest.New(verifytest.Fields{CryptoMaterial: tc.items}))
+			require.NoError(t, err, "the TLS transport accepts the document")
+			require.NotNil(t, rt)
+		})
+	}
+}

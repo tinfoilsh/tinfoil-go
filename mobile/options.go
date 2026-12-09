@@ -37,15 +37,17 @@ const (
 	HPKEKeyMLKEM768X25519Format = document.KeyMLKEM768X25519HPKEV1Format
 )
 
-// The ids of the crypto_material items that carry HPKE keys. Every document
-// endorses an "hpke" item, in either HPKE key format, and may endorse an
-// "hpke-pq" item, in HPKEKeyMLKEM768X25519Format only. A caller on a platform
-// that implements MLKEM768-X25519 seals to the hpke-pq key when there is one,
-// and otherwise to the hpke key. An hpke-pq key that fails the FIPS 203
+// The ids of the crypto_material items that carry HPKE keys. A document may
+// endorse an "hpke" item, in either HPKE key format, and an "hpke-pq" item,
+// in HPKEKeyMLKEM768X25519Format only. EHBP requires the hpke item: without
+// one, an EHBP request is an attestation error even when there is an hpke-pq
+// item, while TLS still works. A caller on a platform that implements
+// MLKEM768-X25519 seals to the hpke-pq key when there is one, and otherwise
+// to the hpke key. An hpke-pq key that fails the FIPS 203
 // encapsulation key check is an attestation error, and never a reason to seal
 // to the hpke key instead.
 const (
-	// HPKEItemID is the id of the required HPKE key item.
+	// HPKEItemID is the id of the HPKE key item that EHBP requires.
 	HPKEItemID = document.CryptoMaterialIDHPKE
 	// HPKEPQItemID is the id of the optional post-quantum HPKE key item.
 	HPKEPQItemID = document.CryptoMaterialIDHPKEPQ
