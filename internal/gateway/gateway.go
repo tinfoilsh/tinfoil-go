@@ -323,7 +323,8 @@ func (t *Transport) Models(ctx context.Context) ([]string, error) {
 // EnsureVerified returns the report of a valid verification of a replica
 // serving model. It tries replicas in a fixed order for the model, so
 // repeated calls verify the same replica while it stays valid, and stops once
-// ctx is done.
+// ctx is done. It then verifies the model's other replicas in the background,
+// so that a request need not wait for the one that it picks.
 func (t *Transport) EnsureVerified(ctx context.Context, model string) (*verify.VerificationReport, error) {
 	return t.verifyModel(ctx, model, false)
 }
@@ -347,7 +348,9 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 	if err != nil {
 		return nil, err
 	}
-	for _, r.host = range rank(hosts, model, "") {
+	order := rank(hosts, model, "")
+	for i, host := range order {
+		r.host = host
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -358,6 +361,7 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 		var verified *verify.VerificationReport
 		if !force {
 			if verified, err = rt.ensureVerified(ctx); err == nil {
+				t.verifyAhead(order[i+1:], r, false)
 				return verified, nil
 			}
 			continue

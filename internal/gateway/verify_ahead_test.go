@@ -318,3 +318,57 @@ func TestRequestWithCachePrefixKeepsItsReplica(t *testing.T) {
 		require.Equal(t, once(order[0], order[2]), g.fetched(), "no other replica is verified for it")
 	})
 }
+
+// EnsureVerified returns with the model's first replica and verifies the
+// others in the background, so that the requests that follow wait for none,
+// whichever replica they pick. Calling it again verifies nothing again, not
+// even a replica that failed.
+func TestEnsureVerifiedVerifiesEveryReplica(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const calls = 8
+		hosts := exampleHosts(2*maxVerifyAhead + 1)
+		order := rank(hosts, sealTestModel, "")
+		failing := order[len(order)-1]
+		g := newAheadGateway(t, hosts...)
+		g.slow(hosts...)
+		g.fail(errs.Attestation(errors.New("the document fails verification")), failing)
+
+		start := time.Now()
+		report, err := g.EnsureVerified(context.Background(), sealTestModel)
+		require.NoError(t, err)
+		require.Equal(t, order[0], tag(report), "the report is of the model's first replica")
+		require.Equal(t, slowVerification, time.Since(start), "it returns once one replica is verified")
+		synctest.Wait()
+		now, _ := g.running()
+		require.Equal(t, maxVerifyAhead, now, "the other replicas are verified concurrently, up to the bound")
+
+		time.Sleep(time.Duration(len(hosts)) * slowVerification)
+		synctest.Wait()
+		verified := once(hosts...)
+		verified[failing] = 2
+		require.Equal(t, verified, g.fetched(), "every replica is verified once, and the failed attempt has one retry")
+		_, peak := g.running()
+		require.Equal(t, maxVerifyAhead, peak)
+
+		for range calls {
+			again, err := g.EnsureVerified(context.Background(), sealTestModel)
+			require.NoError(t, err)
+			require.Equal(t, report, again)
+			time.Sleep(settle)
+		}
+		require.Equal(t, verified, g.fetched(), "calling it again verifies nothing again, not even the replica that failed")
+
+		start = time.Now()
+		for i := range manyRequests {
+			prefix := fmt.Sprintf("conversation-%d", i)
+			if picked := rank(hosts, prefix, "")[0]; picked != failing {
+				require.Equal(t, picked, g.mustSend(t, prefix), "a cache prefix keeps its replica")
+			}
+			require.NotEqual(t, failing, g.mustSend(t, ""))
+		}
+		require.Zero(t, time.Since(start), "no request waits for a verification")
+		time.Sleep(settle)
+		verified[failing] = g.fetched()[failing]
+		require.Equal(t, verified, g.fetched(), "a valid verification is reused")
+	})
+}
