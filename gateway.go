@@ -65,7 +65,9 @@ type GatewayOptions struct {
 	Catalog func() Catalog
 }
 
-// ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest].
+// ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest]. The pin
+// names a GitHub repository only, as a RepoPin does: a replica that attests
+// through a config registry project of the same name doesn't satisfy it.
 type ModelPin struct {
 	Repo string
 	// Policy is the pin's verification policy: nil inherits
