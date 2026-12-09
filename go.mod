@@ -13,7 +13,7 @@ require (
 	github.com/sigstore/sigstore v1.10.8
 	github.com/sigstore/sigstore-go v1.2.2
 	github.com/stretchr/testify v1.12.1
-	github.com/tinfoilsh/encrypted-http-body-protocol v0.6.0
+	github.com/tinfoilsh/encrypted-http-body-protocol v0.7.2
 	github.com/tinfoilsh/go-sev-guest v0.0.0-20261118213236-e9f4702918d3
 	github.com/transparency-dev/formats v0.1.1
 	github.com/transparency-dev/merkle v0.0.2
