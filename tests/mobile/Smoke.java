@@ -18,6 +18,7 @@ final class Smoke {
         // The formats of the "hpke" crypto_material item, which name the KEM
         // that seals to its key.
         String[] hpkeFormats = {Mobile.HPKEKeyX25519Format, Mobile.HPKEKeyMLKEM768X25519Format};
+        String[] hpkeItemIDs = {Mobile.HPKEItemID, Mobile.HPKEPQItemID};
         Verifier verifier = Mobile.newVerifier("{}");
 
         // A config authorizer is a Java object that Go calls back during

@@ -3,6 +3,7 @@ package verify
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json/v2"
 	"slices"
 	"strings"
 	"testing"
@@ -224,5 +225,54 @@ func TestHPKEKeyInEitherFormat(t *testing.T) {
 	}
 	var none *VerifiedFacts
 	_, ok := none.HPKEPublicKeyFormat()
+	require.False(t, ok)
+}
+
+// The optional hpke-pq item holds a MLKEM768-X25519 key only. Its accessor and
+// fingerprint stand next to the hpke key's, which they leave unchanged.
+func TestHPKEPQKey(t *testing.T) {
+	tls := document.CryptoMaterialItem{ID: document.CryptoMaterialIDTLS, Format: document.KeySPKIFPSHA256V1Format, Data: strings.Repeat("ab", 32)}
+	hpkeItem := document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: strings.Repeat("11", 32)}
+	pqKey := strings.Repeat("22", 1216)
+	fp := func(key string) string {
+		raw, err := hex.DecodeString(key)
+		require.NoError(t, err)
+		sum := sha256.Sum256(raw)
+		return hex.EncodeToString(sum[:])
+	}
+	for _, tc := range []struct {
+		name   string
+		format string
+		ok     bool
+	}{
+		{"MLKEM768-X25519", document.KeyMLKEM768X25519HPKEV1Format, true},
+		{"X25519", document.KeyX25519HPKEV1Format, false},
+		{"unknown format", "https://example.com/key/v9", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			items := []document.CryptoMaterialItem{tls, hpkeItem, {ID: document.CryptoMaterialIDHPKEPQ, Format: tc.format, Data: pqKey}}
+			facts := &VerifiedFacts{cryptoMaterial: items}
+			key, ok := facts.HPKEPQPublicKey()
+			require.Equal(t, tc.ok, ok)
+			hpkeKey, hpkeOK := facts.HPKEPublicKey()
+			require.True(t, hpkeOK)
+			require.Equal(t, hpkeItem.Data, hpkeKey, "the hpke key is unchanged")
+			measured := measuredKeys(items)
+			require.Equal(t, fp(hpkeItem.Data), measured.HPKEPublicKeyFP)
+			if !tc.ok {
+				require.Empty(t, key)
+				require.Empty(t, measured.HPKEPQPublicKeyFP)
+				return
+			}
+			require.Equal(t, pqKey, key)
+			require.Equal(t, fp(pqKey), measured.HPKEPQPublicKeyFP)
+			got, err := json.Marshal(measured)
+			require.NoError(t, err)
+			require.JSONEq(t, `{"tls_public_key_fp":"`+tls.Data+`","hpke_public_key_fp":"`+fp(hpkeItem.Data)+`","hpke_pq_public_key_fp":"`+fp(pqKey)+`"}`, string(got))
+		})
+	}
+	_, ok := (&VerifiedFacts{cryptoMaterial: []document.CryptoMaterialItem{tls, hpkeItem}}).HPKEPQPublicKey()
+	require.False(t, ok, "the hpke-pq item is optional")
+	_, ok = (*VerifiedFacts)(nil).HPKEPQPublicKey()
 	require.False(t, ok)
 }
