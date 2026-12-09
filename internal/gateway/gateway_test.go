@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -24,6 +25,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/verifytest"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
+	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -735,11 +737,67 @@ func TestUnpinnedModelIsVerifiedAgainstItsCatalogProject(t *testing.T) {
 
 	_, r, err = p.resolve("pinned", catalog)
 	require.NoError(t, err)
-	require.Equal(t, verify.Pin{Repo: "tinfoilsh/pinned", Project: "tinfoilsh/pinned"}, r.pin(), "a pin takes precedence over the catalog's project")
+	require.Equal(t, verify.Pin{Repo: "tinfoilsh/pinned"}, r.pin(), "a pin takes precedence over the catalog's project, and names the repository alone")
 
 	for _, model := range []string{"repository", "elsewhere", "revision", "missing"} {
 		_, _, err := p.resolve(model, catalog)
 		require.ErrorIs(t, err, errs.ErrConfiguration, model)
+	}
+}
+
+// A pinned model's replicas are verified against the pinned repository
+// alone. A document's collateral format selects which half of the pin
+// applies, so a replica whose document is in the registry (v3) format fails a
+// repository pin before any of its entries are examined, and so before the
+// request body is read, whatever project its entries name. A document in the
+// repository (v2) format gets past the pin to the repository's own provenance
+// checks, which these documents, without entries, then fail. Before, the pin
+// also named a project of the repository's name, so a registry-format
+// document went on to the project's config checks.
+func TestPinnedModelRefusesRegistryFormatCollateral(t *testing.T) {
+	const model, repo, host = "pinned", "tinfoilsh/pinned", "a.example"
+	for _, tc := range []struct {
+		name, format, want string
+	}{
+		{"registry format", collateral.FormatV3, "only a GitHub repository is pinned"},
+		{"repository format", collateral.FormatV2, collateral.SigstoreCodeV1Format},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := http.DefaultTransport
+				defer func() { http.DefaultTransport = original }()
+				var fetched []string
+				http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					require.Equal(t, http.MethodGet, req.Method, "only attestation is fetched")
+					require.Equal(t, host, req.URL.Query().Get("enclave"))
+					fetched = append(fetched, req.URL.Query().Get("enclave"))
+					nonce, err := hex.DecodeString(req.URL.Query().Get("nonce"))
+					require.NoError(t, err)
+					raw, err := document.Build(document.BuildInput{Nonce: nonce, CollateralFormat: tc.format}, func([64]byte) (string, []byte, error) {
+						return document.SEVSNPReportV1Format, []byte("quote"), nil
+					})
+					require.NoError(t, err)
+					return newResponse(http.StatusOK, string(raw)), nil
+				})
+				tr, err := NewTransport(Config{
+					BaseURL:   "https://gateway.example/",
+					ModelPins: map[string]ModelPin{model: {Repo: repo}},
+					Catalog: func() Catalog {
+						return Catalog{model: {Repo: repo, Project: trustedProjectNamespace + "pinned", Hosts: []string{host}}}
+					},
+				})
+				require.NoError(t, err)
+				body := iotest.ErrReader(errors.New("the request body was read"))
+				req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", io.NopCloser(body))
+				require.NoError(t, err)
+				req.Header.Set("Content-Type", "application/octet-stream")
+				req.Header.Set(modelHeader, model)
+				_, err = tr.RoundTrip(req)
+				require.ErrorIs(t, err, errs.ErrAttestation)
+				require.ErrorContains(t, err, tc.want)
+				require.NotEmpty(t, fetched, "the replica's attestation is fetched")
+			})
+		})
 	}
 }
 
