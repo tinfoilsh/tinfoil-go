@@ -110,7 +110,7 @@ The wrapper sits above the attested transport, so the field is added before the 
 
   The two getters differ after a `Reverify` that fails for a reason other than attestation, such as an `ErrNetwork` error: `LastVerificationAttempt()` returns the error, while `CurrentVerification()` still returns the cached report, under which requests still go through until it expires. A `Reverify` that fails with an `ErrAttestation` error discards the cached verification, so `CurrentVerification()` returns `nil` and the next request verifies again.
 
-  - Health and readiness checks call `EnsureVerified`. It returns at once while the cached verification is valid, and verifies when it isn't. Clients don't verify again in the background, so `CurrentVerification()` is `nil` between the expiry of a verification and the next request; don't treat that as a failure.
+  - Health and readiness checks call `EnsureVerified`. It returns at once while the cached verification is valid, and verifies when it isn't. Clients don't verify again on their own, so `CurrentVerification()` is `nil` between the expiry of a verification and the next request; don't treat that as a failure.
   - Status displays show `CurrentVerification()` for the verification in use, and `LastVerificationAttempt()` for the outcome of the latest attempt, which may be a failure.
   - Live status and logging use `OnVerificationAttempt`, which sees every attempt, including retries that `LastVerificationAttempt()` has already moved past.
 

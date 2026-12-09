@@ -62,6 +62,14 @@ func sealTestTransport(connect func(host string) (http.RoundTripper, error)) *Tr
 					defer mu.Unlock()
 					return verified.RoundTrip(req)
 				}),
+				currentVerification: func() *verify.VerificationReport {
+					mu.Lock()
+					defer mu.Unlock()
+					if verified == nil {
+						return nil
+					}
+					return &verify.VerificationReport{}
+				},
 				ensureVerified: func(context.Context) (*verify.VerificationReport, error) {
 					mu.Lock()
 					defer mu.Unlock()
