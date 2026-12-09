@@ -12,6 +12,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
 var errEHBPTunnel = errors.New("EHBP seals only request and response bodies, so it can't protect a protocol upgrade, such as a WebSocket, or a CONNECT tunnel; use the TLS transport mode on a direct connection")
@@ -31,18 +32,47 @@ func (ehbpMode) validateRequest(req *http.Request) error { return CheckEHBP(req)
 
 func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, error) {
 	key, ok := v.HPKEPublicKey()
+	format, _ := v.HPKEPublicKeyFormat()
 	if !ok {
 		return nil, errs.Attestation(errors.New("document endorses no HPKE key; cannot use the EHBP transport mode (use the TLS transport mode)"))
 	}
-	identity, err := ehbpidentity.FromPublicKeyHex(key)
+	identity, err := attestedIdentity(key, format)
 	if err != nil {
-		return nil, errs.Attestation(fmt.Errorf("failed to parse HPKE public key: %w", err))
+		return nil, errs.Attestation(err)
 	}
 	sealing, err := ehbpclient.NewTransportWithIdentity(identity, ehbpclient.WithHTTPClient(&http.Client{Transport: m.next}))
 	if err != nil {
 		return nil, errs.Attestation(fmt.Errorf("failed to create EHBP transport: %w", err))
 	}
 	return &ehbpRoundTripper{sealing: sealing}, nil
+}
+
+// hpkeKEMs maps each HPKE key format to the KEM that seals to its keys.
+var hpkeKEMs = map[string]uint16{
+	document.KeyX25519HPKEV1Format:         ehbpidentity.KEMX25519,
+	document.KeyMLKEM768X25519HPKEV1Format: ehbpidentity.KEMMLKEM768X25519,
+}
+
+// attestedIdentity returns the EHBP identity that seals to key with the KEM
+// that its format names. The attested format decides the KEM, and EHBP's key
+// discovery is never consulted. Parsing a MLKEM768-X25519 key runs the
+// encapsulation key check of FIPS 203 Section 7.2 on its ML-KEM-768 part, so
+// a key that fails it is rejected here, before anything is sealed to it.
+func attestedIdentity(key, format string) (*ehbpidentity.Identity, error) {
+	kem, ok := hpkeKEMs[format]
+	if !ok {
+		return nil, fmt.Errorf("HPKE public key has unknown format %q", format)
+	}
+	identity, err := ehbpidentity.FromPublicKeyHex(key)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse HPKE public key in format %q: %w", format, err)
+	}
+	// EHBP chooses the KEM from the key's length, which the verifier checks
+	// for each format; this keeps the format the authority if either changes.
+	if got := identity.KEM().ID(); got != kem {
+		return nil, fmt.Errorf("HPKE public key in format %q parses for KEM 0x%04x, want 0x%04x", format, got, kem)
+	}
+	return identity, nil
 }
 
 // ehbpRoundTripper seals requests to one attested HPKE key.
