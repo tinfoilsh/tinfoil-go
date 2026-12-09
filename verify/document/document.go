@@ -83,8 +83,14 @@ var keyFormatSizes = map[string]int{
 const (
 	// CryptoMaterialIDTLS is the conventional id of the TLS key fingerprint.
 	CryptoMaterialIDTLS = "tls"
-	// CryptoMaterialIDHPKE is the conventional id of the HPKE public key.
+	// CryptoMaterialIDHPKE is the conventional id of the HPKE public key,
+	// in either HPKE key format.
 	CryptoMaterialIDHPKE = "hpke"
+	// CryptoMaterialIDHPKEPQ is the conventional id of the optional
+	// post-quantum HPKE public key, in KeyMLKEM768X25519HPKEV1Format only. A
+	// consumer that can use MLKEM768-X25519 prefers it to the hpke key; one
+	// that can't keeps using the hpke key.
+	CryptoMaterialIDHPKEPQ = "hpke-pq"
 )
 
 // NonceSize is the required challenge nonce size in bytes.

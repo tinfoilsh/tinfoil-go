@@ -215,10 +215,10 @@ type expectedFactsJSON struct {
 }
 
 // MarshalJSON encodes the measured facts as {"cpu_measurement",
-// "tls_public_key_fp", "hpke_public_key_fp"}, each omitted when it is
-// absent, so that facts with none of them encode as {}.
+// "tls_public_key_fp", "hpke_public_key_fp", "hpke_pq_public_key_fp"}, each
+// omitted when it is absent, so that facts with none of them encode as {}.
 func (m MeasuredFacts) MarshalJSON() ([]byte, error) {
-	out := measuredFactsJSON{TLSPublicKeyFP: m.TLSPublicKeyFP, HPKEPublicKeyFP: m.HPKEPublicKeyFP}
+	out := measuredFactsJSON{TLSPublicKeyFP: m.TLSPublicKeyFP, HPKEPublicKeyFP: m.HPKEPublicKeyFP, HPKEPQPublicKeyFP: m.HPKEPQPublicKeyFP}
 	if m.CPU != nil {
 		out.CPUMeasurement = measurementJSONOf(m.CPU.Measurement)
 	}
@@ -226,9 +226,10 @@ func (m MeasuredFacts) MarshalJSON() ([]byte, error) {
 }
 
 type measuredFactsJSON struct {
-	CPUMeasurement  *measurementJSON `json:"cpu_measurement,omitzero"`
-	TLSPublicKeyFP  string           `json:"tls_public_key_fp,omitempty"`
-	HPKEPublicKeyFP string           `json:"hpke_public_key_fp,omitempty"`
+	CPUMeasurement    *measurementJSON `json:"cpu_measurement,omitzero"`
+	TLSPublicKeyFP    string           `json:"tls_public_key_fp,omitempty"`
+	HPKEPublicKeyFP   string           `json:"hpke_public_key_fp,omitempty"`
+	HPKEPQPublicKeyFP string           `json:"hpke_pq_public_key_fp,omitempty"`
 }
 
 // measurementJSON is a measurement or an expectation with named registers in
