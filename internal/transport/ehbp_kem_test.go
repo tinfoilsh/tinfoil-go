@@ -4,6 +4,7 @@ import (
 	"crypto/ecdh"
 	"crypto/hpke"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -69,14 +70,93 @@ func newKEMEnclave(t *testing.T, id *ehbpidentity.Identity) *kemEnclave {
 // ehbpTransportFor returns an EHBP Transport whose verification attests the
 // hpke item with key and format.
 func ehbpTransportFor(key, format string) *Transport {
+	return ehbpTransportForItems(ehbpMode{}, document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKE, Format: format, Data: key})
+}
+
+// ehbpTransportForItems returns a Transport in mode whose verification
+// attests items.
+func ehbpTransportForItems(mode ehbpMode, items ...document.CryptoMaterialItem) *Transport {
 	report := verifytest.NewReport(verifytest.Fields{
 		FreshnessExpiresAt: time.Now().Add(time.Hour),
-		CryptoMaterial: []document.CryptoMaterialItem{
-			{ID: document.CryptoMaterialIDHPKE, Format: format, Data: key},
-		},
+		CryptoMaterial:     items,
 	})
 	e := enclave.NewForTest("enclave.example", func() (*verify.VerificationReport, error) { return report, nil }, nil)
-	return WithEHBP(nil, e)
+	return &Transport{enclave: e, mode: mode}
+}
+
+// classicalKeyHex returns the X25519 public key that id, from NewIdentity,
+// holds next to its MLKEM768-X25519 key, and opens requests sealed to.
+func classicalKeyHex(t *testing.T, id *ehbpidentity.Identity) string {
+	t.Helper()
+	exported, err := id.Export()
+	require.NoError(t, err)
+	var store ehbpidentity.IdentityStore
+	require.NoError(t, json.Unmarshal(exported, &store))
+	require.NotNil(t, store.Legacy)
+	require.Equal(t, ehbpidentity.KEMX25519, store.Legacy.KEM)
+	return hex.EncodeToString(store.Legacy.PublicKey)
+}
+
+// requireOpened requires that resp decrypts and that the enclave opened one
+// request, sealed with an nenc-byte encapsulated key, without consulting key
+// discovery.
+func requireOpened(t *testing.T, k *kemEnclave, resp *http.Response, nenc int) {
+	t.Helper()
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
+	require.JSONEq(t, `{"ok":true}`, string(body), "the response decrypts")
+	require.Equal(t, []string{"/v1/chat/completions"}, k.paths, "key discovery is not consulted")
+	require.Len(t, k.encs[0], nenc, "the encapsulated key is the KEM's Nenc")
+	require.Equal(t, []string{`{"model":"m"}`}, k.opened)
+}
+
+// An enclave with an X25519 hpke item and an hpke-pq item is sealed to with
+// the hpke-pq key on a platform that implements MLKEM768-X25519, and with the
+// hpke key on one that doesn't. The enclave holds both keys and opens either;
+// its discovery advertises X25519 first and is never consulted.
+func TestEHBPPrefersTheHPKEPQKey(t *testing.T) {
+	id, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	items := []document.CryptoMaterialItem{
+		{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: classicalKeyHex(t, id)},
+		{ID: document.CryptoMaterialIDHPKEPQ, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: id.MarshalPublicKeyHex()},
+	}
+	for _, tc := range []struct {
+		name string
+		mode ehbpMode
+		nenc int
+	}{
+		{"with MLKEM768-X25519", ehbpMode{}, 1120},
+		{"without MLKEM768-X25519", ehbpMode{withoutMLKEM768X25519: true}, 32},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := newKEMEnclave(t, id)
+			resp, err := postSealed(t, ehbpTransportForItems(tc.mode, items...), k.URL)
+			require.NoError(t, err)
+			requireOpened(t, k, resp, tc.nenc)
+		})
+	}
+}
+
+// An hpke-pq key that fails the ML-KEM encapsulation key check is an
+// attestation error, nothing is sent, and the client doesn't fall back to
+// the valid hpke key.
+func TestEHBPRejectsAnInvalidHPKEPQKeyWithoutFallback(t *testing.T) {
+	id, err := ehbpidentity.NewIdentity()
+	require.NoError(t, err)
+	raw := id.MarshalPublicKey()
+	raw[0], raw[1] = 0x01, raw[1]&0xf0|0x0d
+	k := newKEMEnclave(t, id)
+	tr := ehbpTransportForItems(ehbpMode{},
+		document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKE, Format: document.KeyX25519HPKEV1Format, Data: classicalKeyHex(t, id)},
+		document.CryptoMaterialItem{ID: document.CryptoMaterialIDHPKEPQ, Format: document.KeyMLKEM768X25519HPKEV1Format, Data: hex.EncodeToString(raw)},
+	)
+	_, err = postSealed(t, tr, k.URL)
+	require.ErrorIs(t, err, errs.ErrAttestation)
+	require.ErrorContains(t, err, "HPKE public key")
+	require.Empty(t, k.paths, "nothing is sent")
 }
 
 func postSealed(t *testing.T, tr *Transport, url string) (*http.Response, error) {
