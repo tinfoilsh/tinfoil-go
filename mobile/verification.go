@@ -53,11 +53,13 @@ const VerificationSchemaVersion = 3
 // error with the report. A failed step's message is the failing check's
 // message, without the "verification error: <layer>: " prefix that
 // error.message carries. The channel keys that a caller binds a connection
-// to are the verified_facts.crypto_material items with id "tls" and "hpke";
-// a TLS-only enclave endorses no HPKE key. The "hpke" item's format is
-// HPKEKeyX25519Format or HPKEKeyMLKEM768X25519Format, and names the KEM that
-// seals to its key. The key fingerprints in a
-// rejection's partial_facts are only the document's claim, never verified.
+// to are the verified_facts.crypto_material items with id "tls", "hpke"
+// (HPKEItemID) and, optionally, "hpke-pq" (HPKEPQItemID). The "hpke" item's
+// format is HPKEKeyX25519Format or HPKEKeyMLKEM768X25519Format, the "hpke-pq"
+// item's is HPKEKeyMLKEM768X25519Format, and the format names the KEM that
+// seals to the item's key. A rejection's partial_facts.measured carries
+// hpke_public_key_fp and, for an hpke-pq item, hpke_pq_public_key_fp; the
+// key fingerprints there are only the document's claim, never verified.
 type resultJSON struct {
 	SchemaVersion int                        `json:"schema_version"`
 	Report        *verify.VerificationReport `json:"report"`

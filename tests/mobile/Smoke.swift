@@ -21,6 +21,7 @@ func checkMobileSurface() throws {
     // The formats of the "hpke" crypto_material item, which name the KEM that
     // seals to its key.
     let _: [String] = [MobileHPKEKeyX25519Format, MobileHPKEKeyMLKEM768X25519Format]
+    let _: [String] = [MobileHPKEItemID, MobileHPKEPQItemID]
     guard let verifier = MobileNewVerifier("{}", &error) else {
         if let error { throw error }
         return

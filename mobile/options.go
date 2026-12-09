@@ -37,6 +37,20 @@ const (
 	HPKEKeyMLKEM768X25519Format = document.KeyMLKEM768X25519HPKEV1Format
 )
 
+// The ids of the crypto_material items that carry HPKE keys. Every document
+// endorses an "hpke" item, in either HPKE key format, and may endorse an
+// "hpke-pq" item, in HPKEKeyMLKEM768X25519Format only. A caller on a platform
+// that implements MLKEM768-X25519 seals to the hpke-pq key when there is one,
+// and otherwise to the hpke key. An hpke-pq key that fails the FIPS 203
+// encapsulation key check is an attestation error, and never a reason to seal
+// to the hpke key instead.
+const (
+	// HPKEItemID is the id of the required HPKE key item.
+	HPKEItemID = document.CryptoMaterialIDHPKE
+	// HPKEPQItemID is the id of the optional post-quantum HPKE key item.
+	HPKEPQItemID = document.CryptoMaterialIDHPKEPQ
+)
+
 // options is the JSON object that NewVerifier accepts. Both members are
 // optional; an absent or null member keeps the default, and a present one must
 // be valid. Byte strings are standard base64 with padding.
