@@ -194,15 +194,7 @@ func TestEHBPSealsWithTheKEMThatTheFormatNames(t *testing.T) {
 
 			resp, err := postSealed(t, tr, k.URL)
 			require.NoError(t, err)
-			body, err := io.ReadAll(resp.Body)
-			resp.Body.Close()
-			require.NoError(t, err)
-			require.Equal(t, http.StatusOK, resp.StatusCode, string(body))
-			require.JSONEq(t, `{"ok":true}`, string(body), "the response decrypts")
-
-			require.Equal(t, []string{"/v1/chat/completions"}, k.paths, "key discovery is not consulted")
-			require.Len(t, k.encs[0], tc.nenc, "the encapsulated key is the KEM's Nenc")
-			require.Equal(t, []string{`{"model":"m"}`}, k.opened)
+			requireOpened(t, k, resp, tc.nenc)
 		})
 	}
 }
