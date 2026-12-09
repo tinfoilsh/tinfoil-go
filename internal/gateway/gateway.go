@@ -120,13 +120,15 @@ func (p *gatewayPolicy) verifierFor(r replica) *verify.Verifier {
 // verified independently, each under its own pin's policy.
 type replica struct{ host, ref, model string }
 
-// pin is what a replica of r is verified against.
+// pin is what a replica of r is verified against: the catalog's project for
+// a model without a pin, and the pinned repository alone for a pinned model.
+// A registry project that is named like the pinned repository doesn't satisfy
+// the pin, because the two namespaces have unrelated owners.
 func (r replica) pin() verify.Pin {
 	if strings.HasPrefix(r.ref, trustedProjectNamespace) {
 		return verify.Pin{Project: r.ref}
 	}
-	// Tinfoil owns model names in both namespaces.
-	return verify.Pin{Repo: r.ref, Project: r.ref}
+	return verify.Pin{Repo: r.ref}
 }
 
 // ModelPin pins a model to tinfoilsh/name[@tag][@sha256:digest]. A nil
