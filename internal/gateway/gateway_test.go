@@ -746,17 +746,21 @@ func TestUnpinnedModelIsVerifiedAgainstItsCatalogProject(t *testing.T) {
 }
 
 // A pinned model's replicas are verified against the pinned repository
-// alone: a replica whose document carries registry collateral for a project
-// named like the repository fails the pin before the request body is read,
-// while one that carries repository collateral gets past the pin to the
-// repository's own provenance checks.
-func TestPinnedModelRefusesARegistryProjectNamedLikeItsRepository(t *testing.T) {
+// alone. A document's collateral format selects which half of the pin
+// applies, so a replica whose document is in the registry (v3) format fails a
+// repository pin before any of its entries are examined, and so before the
+// request body is read, whatever project its entries name. A document in the
+// repository (v2) format gets past the pin to the repository's own provenance
+// checks, which these documents, without entries, then fail. Before, the pin
+// also named a project of the repository's name, so a registry-format
+// document went on to the project's config checks.
+func TestPinnedModelRefusesRegistryFormatCollateral(t *testing.T) {
 	const model, repo, host = "pinned", "tinfoilsh/pinned", "a.example"
 	for _, tc := range []struct {
 		name, format, want string
 	}{
-		{"registry collateral", collateral.FormatV3, "only a GitHub repository is pinned"},
-		{"repository collateral", collateral.FormatV2, collateral.SigstoreCodeV1Format},
+		{"registry format", collateral.FormatV3, "only a GitHub repository is pinned"},
+		{"repository format", collateral.FormatV2, collateral.SigstoreCodeV1Format},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
