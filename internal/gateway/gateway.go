@@ -37,6 +37,8 @@ const (
 	modelHeader          = "X-Tinfoil-Model"
 	cachePrefixHeader    = "X-Tinfoil-Cache-Prefix"
 	sealHeader           = "X-Tinfoil-Seal"
+	sealReplicasHeader   = "X-Tinfoil-Seal-Replicas"
+	authorizationHeader  = "Authorization"
 	maxSealRedirects     = 3
 	maxRerouted          = 1024
 	maxMultipartBodySize = 64 << 20
@@ -229,6 +231,8 @@ type Transport struct {
 	secret   string
 	enclaves sync.Map // replica to *verifiedReplicaTransport
 	mu       sync.Mutex
+	// sealable maps a model to the replicas that the gateway named for a caller.
+	sealable map[string]callerReplicas
 	rerouted map[string]string // cache prefix to host
 }
 
@@ -480,6 +484,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeRequestBody(req)
 		return nil, err
 	}
+	authorization := req.Header.Get(authorizationHeader)
+	hosts = t.callerHosts(model, authorization, hosts)
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	replayable := !hasBody || req.GetBody != nil
 	var rt *verifiedReplicaTransport
@@ -508,6 +514,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		routed := resp.Header.Get(sealHeader)
+		if resp.StatusCode == http.StatusPreconditionFailed {
+			t.rememberReplicas(model, authorization, resp.Header.Values(sealReplicasHeader))
+		}
 		if resp.StatusCode != http.StatusPreconditionFailed || routed == "" || routed == r.host || !replayable {
 			return resp, nil
 		}
@@ -647,7 +656,7 @@ func (t *Transport) scopeCache(h http.Header, fields map[string]json.RawMessage,
 	if secret = cmp.Or(secret, t.secret); secret == "" {
 		return body, nil
 	}
-	apiKey := []byte(bearerCredential(h.Get("Authorization")))
+	apiKey := []byte(bearerCredential(h.Get(authorizationHeader)))
 	salt, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheSaltDomainTag, sha256.Size)
 	if err != nil {
 		// Only a secret that FIPS 140-only mode refuses as too short can fail.
