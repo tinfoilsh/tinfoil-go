@@ -203,6 +203,31 @@ func TestDecodeSelectsFirstEntryPerPurpose(t *testing.T) {
 	assert.Equal(t, "org/first-platform", set.SigstorePlatform.Repo)
 }
 
+// The first Tinfoil quote and revocation list for the CPU are selected, and
+// entries for another subject or role are not.
+func TestDecodeTinfoilTDXCollateral(t *testing.T) {
+	quote := func(id, signature string) Entry {
+		data := tinfoilTDXQuoteData{SignatureBase64: b64(signature)}
+		data.Endorsement.StatementBase64, data.Endorsement.SignatureBase64 = b64("statement"), b64("root signature")
+		return testEntry(t, id, TinfoilTDXQuoteV1Format, data)
+	}
+	list := func(id, content string) Entry {
+		return testEntry(t, id, TinfoilTDXRevocationsV1Format, tinfoilTDXRevocationsData{ListBase64: b64(content), SignatureBase64: b64("root signature")})
+	}
+	set := decode(t, []Entry{quote("quote-1", "first"), quote("quote-2", "second"), list("list-1", "first list"), list("list-2", "second list")})
+	assert.Equal(t, &TinfoilTDXQuote{Signature: []byte("first"), EndorsementStatement: []byte("statement"), EndorsementSignature: []byte("root signature")}, set.CPU.TinfoilTDXQuote)
+	assert.Equal(t, &TinfoilTDXRevocations{List: []byte("first list"), Signature: []byte("root signature")}, set.CPU.TinfoilTDXRevocations)
+
+	forGPU, misrole := quote("quote", "first"), list("list", "first list")
+	forGPU.Subjects, misrole.Role = []string{"gpu0"}, RoleReferenceValues
+	assert.Equal(t, CPUEndorsements{}, decode(t, []Entry{forGPU, misrole}).CPU)
+
+	padded := list("list", "first list")
+	padded.Data = []byte(`{"list_base64":"` + b64("first list") + `\n","signature_base64":"` + b64("root signature") + `"}`)
+	_, err := Decode([]Entry{padded})
+	assert.ErrorContains(t, err, `tinfoil-tdx-revocations collateral entry "list"`)
+}
+
 func TestDecodeKeysFreshnessByID(t *testing.T) {
 	witness := func(id, bundle string) Entry {
 		return Entry{ID: id, Role: RoleReferenceValues, Format: SigstoreFreshnessV1Format, Data: []byte(`{"sigstore_bundle":` + bundle + `}`)}
