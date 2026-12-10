@@ -231,8 +231,9 @@ type Transport struct {
 	secret   string
 	enclaves sync.Map // replica to *verifiedReplicaTransport
 	mu       sync.Mutex
-	// sealable maps a model to the replicas that the gateway named for a caller.
-	sealable map[string]callerReplicas
+	// sealable holds the replicas that the gateway named for each caller of
+	// a model.
+	sealable map[modelCaller]callerReplicas
 	rerouted map[string]string // cache prefix to host
 }
 

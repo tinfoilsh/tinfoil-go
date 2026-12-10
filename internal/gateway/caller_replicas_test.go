@@ -189,6 +189,27 @@ func TestSealReplicasOfOneCredentialDoNotNarrowAnother(t *testing.T) {
 	require.Contains(t, pool, g.sealed[0])
 }
 
+func TestEachCredentialKeepsItsOwnSealReplicas(t *testing.T) {
+	const other = "Bearer other-api-key"
+	order := rank(poolTestHosts, specCachePrefix, "")
+	otherOrder := rank(poolTestHosts, prefixOf(t, other, poolTestPrompt), "")
+	free := without(order[0], otherOrder[0])
+	pool, otherPool := free[:2], free[2:4]
+	g := newPoolGateway()
+	g.pools[poolTestCaller] = sealPool{serves: pool, names: pool}
+	g.pools[other] = sealPool{serves: otherPool, names: otherPool}
+	require.Len(t, g.send(t, poolTestCaller, poolTestPrompt), 2)
+	require.Len(t, g.send(t, other, poolTestPrompt), 2)
+
+	for i := range poolTestRequests {
+		prompt := "prompt " + strconv.Itoa(i)
+		require.Len(t, g.send(t, poolTestCaller, prompt), 1, "the first caller still picks among its replicas")
+		require.Contains(t, pool, g.sealed[0])
+		require.Len(t, g.send(t, other, prompt), 1, "and the second among its own")
+		require.Contains(t, otherPool, g.sealed[0])
+	}
+}
+
 func TestSealReplicasFollowTheGatewaysLatestAnswer(t *testing.T) {
 	order := rank(poolTestHosts, specCachePrefix, "")
 	before, after := order[len(order)-2:], order[len(order)-4:len(order)-2]

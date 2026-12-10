@@ -1,22 +1,27 @@
 package gateway
 
 import (
-	"crypto/subtle"
 	"slices"
 	"strings"
 	"time"
 )
 
-// sealReplicasLifetime bounds how long a replica that joins a caller's
-// replicas is left out of the client's picks; a 412 renews them sooner.
-const sealReplicasLifetime = 5 * time.Minute
+const (
+	// sealReplicasLifetime is how long picks stay within the replicas that a
+	// 412 named, so that a replica that joins a caller's replicas later is
+	// picked again. The next 412 replaces the list sooner.
+	sealReplicasLifetime = 5 * time.Minute
+	// maxCallerReplicas bounds the callers whose replicas are remembered.
+	maxCallerReplicas = 1024
+)
 
-// callerReplicas are the replicas that a gateway named as serving a model to
-// the caller with this authorization.
+// modelCaller is a model as one caller uses it, by its authorization.
+type modelCaller struct{ model, authorization string }
+
+// callerReplicas are the replicas that a gateway named as serving a caller.
 type callerReplicas struct {
-	authorization string
-	hosts         map[string]bool
-	expires       time.Time
+	hosts   map[string]bool
+	expires time.Time
 }
 
 // rememberReplicas keeps the replicas that a 412 names for the caller.
@@ -30,20 +35,24 @@ func (t *Transport) rememberReplicas(model, authorization string, named []string
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.sealable == nil {
-		t.sealable = map[string]callerReplicas{}
+	if t.sealable == nil || len(t.sealable) == maxCallerReplicas {
+		t.sealable = map[modelCaller]callerReplicas{}
 	}
-	t.sealable[model] = callerReplicas{authorization, hosts, time.Now().Add(sealReplicasLifetime)}
+	t.sealable[modelCaller{model, authorization}] = callerReplicas{hosts, time.Now().Add(sealReplicasLifetime)}
 }
 
 // callerHosts returns the hosts among the replicas remembered for the caller,
 // and hosts itself when none is: the gateway's answer narrows the choice among
 // the catalog's hosts, and never adds one.
 func (t *Transport) callerHosts(model, authorization string, hosts []string) []string {
+	caller := modelCaller{model, authorization}
 	t.mu.Lock()
-	known := t.sealable[model]
+	known := t.sealable[caller]
+	if known.hosts != nil && !time.Now().Before(known.expires) {
+		delete(t.sealable, caller)
+	}
 	t.mu.Unlock()
-	if !time.Now().Before(known.expires) || subtle.ConstantTimeCompare([]byte(known.authorization), []byte(authorization)) != 1 {
+	if !time.Now().Before(known.expires) {
 		return hosts
 	}
 	if named := slices.DeleteFunc(slices.Clone(hosts), func(host string) bool { return !known.hosts[host] }); len(named) > 0 {
