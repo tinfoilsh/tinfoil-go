@@ -256,7 +256,7 @@ func TestTransportSealsWithinTheCatalogOfARequestsCaller(t *testing.T) {
 	require.Equal(t, map[string]int{"": 1, reserving: 1, other: 1}, fetches, "each credential's catalog is fetched once and kept")
 }
 
-func TestCallerCatalogsForgetAllWhenFull(t *testing.T) {
+func TestAFullTableOfCallerCatalogsForgetsOneForANewCredential(t *testing.T) {
 	fetches := 0
 	catalogs := &callerCatalogs{fetch: func(context.Context, string) (Catalog, error) {
 		fetches++
@@ -272,9 +272,9 @@ func TestCallerCatalogsForgetAllWhenFull(t *testing.T) {
 	get(0)
 	require.Equal(t, maxCallerCatalogs, fetches, "a kept catalog is not fetched again")
 	get(maxCallerCatalogs)
-	require.Len(t, catalogs.caches, 1, "one more credential than the table holds empties it")
-	get(0)
-	require.Equal(t, maxCallerCatalogs+2, fetches)
+	require.Equal(t, maxCallerCatalogs+1, fetches)
+	require.Len(t, catalogs.caches, maxCallerCatalogs, "a new credential takes the place of one other, not of all")
+	require.Contains(t, catalogs.caches, strconv.Itoa(maxCallerCatalogs))
 }
 
 // The catalog fetch, alone or a gateway's, isn't pinned, so it keeps Go's

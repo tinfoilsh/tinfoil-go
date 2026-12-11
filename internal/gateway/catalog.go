@@ -184,7 +184,7 @@ func (c *catalogCache) load() (any, error) {
 
 // callerCatalogs keeps the gateway's catalog of each credential that sends
 // requests, since the gateway lists a caller the replicas that serve it.
-// When the table is full all are forgotten and fetched again on use.
+// When the table is full a new credential takes the place of one other.
 type callerCatalogs struct {
 	fetch func(ctx context.Context, authorization string) (Catalog, error)
 
@@ -196,8 +196,16 @@ func (c *callerCatalogs) get(ctx context.Context, authorization string) (Catalog
 	c.mu.Lock()
 	cache := c.caches[authorization]
 	if cache == nil {
-		if c.caches == nil || len(c.caches) == maxCallerCatalogs {
+		if c.caches == nil {
 			c.caches = map[string]*catalogCache{}
+		}
+		if len(c.caches) >= maxCallerCatalogs {
+			// Whichever the map gives first: every other credential keeps
+			// its catalog.
+			for other := range c.caches {
+				delete(c.caches, other)
+				break
+			}
 		}
 		cache = &catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return c.fetch(ctx, authorization) }}
 		c.caches[authorization] = cache
