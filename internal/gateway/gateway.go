@@ -196,11 +196,16 @@ func NewTransport(c Config) (*Transport, error) {
 		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
 	}
 	catalog := func(context.Context) (Catalog, error) { return c.Catalog(), nil }
+	var callers *callerCatalogs
 	if c.Catalog == nil {
-		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return FetchCatalog(ctx, c.BaseURL) }}).get
+		callers = &callerCatalogs{fetch: func(ctx context.Context, authorization string) (Catalog, error) {
+			return fetchCatalog(ctx, c.BaseURL, authorization)
+		}}
+		catalog = func(ctx context.Context) (Catalog, error) { return callers.get(ctx, "") }
 	}
 	return &Transport{
 		catalog: catalog,
+		callers: callers,
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
 		build: func(r replica) (*verifiedReplicaTransport, error) {
@@ -223,13 +228,25 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 // Transport seals each request to a verified replica of the model it names.
 // Cache prefixes keep conversations on the same replica across requests.
 type Transport struct {
-	build    func(replica) (*verifiedReplicaTransport, error)
-	catalog  func(context.Context) (Catalog, error)
+	build   func(replica) (*verifiedReplicaTransport, error)
+	catalog func(context.Context) (Catalog, error)
+	// callers holds the gateway's catalog for each credential; nil when the
+	// catalog is the configuration's, which is the same for every caller.
+	callers  *callerCatalogs
 	policy   gatewayPolicy
 	secret   string
 	enclaves sync.Map // replica to *verifiedReplicaTransport
 	mu       sync.Mutex
 	rerouted map[string]string // cache prefix to host
+}
+
+// catalogFor returns the catalog for the caller whose requests carry
+// authorization.
+func (t *Transport) catalogFor(ctx context.Context, authorization string) (Catalog, error) {
+	if t.callers == nil {
+		return t.catalog(ctx)
+	}
+	return t.callers.get(ctx, authorization)
 }
 
 func (t *Transport) enclave(r replica) (*verifiedReplicaTransport, error) {
@@ -470,7 +487,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	model := req.Header.Get(modelHeader)
-	catalog, err := t.catalog(req.Context())
+	catalog, err := t.catalogFor(req.Context(), req.Header.Get("Authorization"))
 	if err != nil {
 		closeRequestBody(req)
 		return nil, err
