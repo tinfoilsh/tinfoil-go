@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
 )
@@ -15,6 +16,11 @@ import (
 type BuildInput struct {
 	// Nonce is the verifier's challenge, NonceSize bytes.
 	Nonce []byte
+	// IssuedAt, when set, makes a timestamped document: one that binds the
+	// attester's time, to the second, in place of a verifier's nonce. Nonce
+	// is then left empty, and the device evidence is the one collected under
+	// TimestampNonce(IssuedAt).
+	IssuedAt time.Time
 	// CryptoMaterial and DeviceEvidence are the endorsed sections, hash-bound
 	// into the quote's REPORT_DATA. A nil slice endorses no items.
 	CryptoMaterial []CryptoMaterialItem
@@ -48,7 +54,15 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	// Copied so a caller reusing its buffer cannot change the nonce between
 	// the REPORT_DATA the quote signs and the challenge the document carries.
 	nonce := slices.Clone(in.Nonce)
-	sections, err := endorse(nonce, in.CryptoMaterial, in.DeviceEvidence)
+	var issuedAt *int64
+	if !in.IssuedAt.IsZero() {
+		seconds := in.IssuedAt.Unix()
+		if len(nonce) != 0 || seconds < 0 {
+			return nil, fmt.Errorf("%w: a timestamped document takes no nonce and a time that is not before 1970", ErrInvalidInput)
+		}
+		issuedAt, nonce = &seconds, TimestampNonce(in.IssuedAt)
+	}
+	sections, err := endorse(nonce, issuedAt, in.CryptoMaterial, in.DeviceEvidence)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -72,7 +86,7 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	if len(report) == 0 {
 		return nil, fmt.Errorf("quote generator returned an empty report")
 	}
-	docBytes, err := sections.assemble(nonce, format, report, in.Collateral, in.CollateralFormat)
+	docBytes, err := sections.assemble(nonce, issuedAt, format, report, in.Collateral, in.CollateralFormat)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -90,8 +104,9 @@ type endorsed struct {
 }
 
 // endorse serializes each endorsed section once, holds it to Parse's rules,
-// and derives the REPORT_DATA the sections bind for nonce.
-func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
+// and derives the REPORT_DATA the sections bind for nonce or, in a
+// timestamped document, for issuedAt.
+func endorse(nonce []byte, issuedAt *int64, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
 	if len(nonce) != NonceSize {
 		return nil, fmt.Errorf("nonce must be %d bytes, got %d", NonceSize, len(nonce))
 	}
@@ -116,7 +131,11 @@ func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence [
 	if _, _, err := parseDeviceEvidence(e.deviceEvidence); err != nil {
 		return nil, err
 	}
-	e.reportData, err = ComputeReportData(nonce, e.cryptoHash[:], e.deviceHash[:])
+	if issuedAt != nil {
+		e.reportData, err = ComputeTimestampedReportData(time.Unix(*issuedAt, 0), e.cryptoHash[:], e.deviceHash[:])
+	} else {
+		e.reportData, err = ComputeReportData(nonce, e.cryptoHash[:], e.deviceHash[:])
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -124,17 +143,22 @@ func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence [
 }
 
 // assemble serializes the complete document.
-func (e *endorsed) assemble(nonce []byte, format string, report []byte, entries []collateral.Entry, collateralFormat string) ([]byte, error) {
+func (e *endorsed) assemble(nonce []byte, issuedAt *int64, format string, report []byte, entries []collateral.Entry, collateralFormat string) ([]byte, error) {
 	// Preserve the wire shape accepted by legacy v3 verifiers.
 	if collateralFormat == collateral.FormatV2 {
 		collateralFormat = ""
+	}
+	algorithm := ReportDataV1Algorithm
+	if issuedAt != nil {
+		algorithm = ReportDataV2Algorithm
 	}
 	docBytes, err := json.Marshal(rawDocument{
 		Format: AttestationV3Format,
 		Challenge: challenge{
 			Nonce:               hex.EncodeToString(nonce),
+			IssuedAt:            issuedAt,
 			ReportData:          hex.EncodeToString(e.reportData[:]),
-			ReportDataAlgorithm: ReportDataV1Algorithm,
+			ReportDataAlgorithm: algorithm,
 		},
 		CPUEvidence: rawCPUEvidence{
 			Format:       format,

@@ -8,12 +8,14 @@ package document
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/canonical"
 	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
@@ -32,6 +34,17 @@ import (
 //
 // Endorsed-section hashes are computed over the exact base64-decoded section
 // bytes; verifiers must never re-serialize them.
+//
+// A timestamped document answers no verifier's nonce. Its challenge carries
+// issued_at, the attester's time in seconds since the Unix epoch, and binds
+// it under an algorithm of its own, so neither kind of document passes for
+// the other:
+//
+//	nonce              = SHA-256(TimestampNonceV1Algorithm || issued_at)
+//	REPORT_DATA[0:32]  = SHA-256(ReportDataV2Algorithm || issued_at || crypto_material_hash || device_evidence_hash)
+//
+// with issued_at as 8 bytes, big-endian. The nonce is the one the attester
+// collects its device evidence under.
 
 // Format registry (v3).
 const (
@@ -40,6 +53,12 @@ const (
 
 	// ReportDataV1Algorithm identifies the REPORT_DATA derivation above.
 	ReportDataV1Algorithm = "https://tinfoil.sh/report-data/v1"
+	// ReportDataV2Algorithm identifies the REPORT_DATA derivation of a
+	// timestamped document.
+	ReportDataV2Algorithm = "https://tinfoil.sh/report-data/v2"
+	// TimestampNonceV1Algorithm identifies the derivation of a timestamped
+	// document's nonce.
+	TimestampNonceV1Algorithm = "https://tinfoil.sh/timestamp-nonce/v1"
 
 	// CryptoMaterialV1Format is the crypto_material section envelope.
 	CryptoMaterialV1Format = "https://tinfoil.sh/crypto-material/v1"
@@ -155,15 +174,28 @@ func (e CPUEvidence) Clone() CPUEvidence {
 	return CPUEvidence{Format: e.Format, Report: slices.Clone(e.Report)}
 }
 
-// challenge binds the document to a verifier-chosen nonce.
+// challenge binds the document to a verifier-chosen nonce or, in a
+// timestamped document, to the attester's time.
 type challenge struct {
-	Nonce               string `json:"nonce"`
+	Nonce string `json:"nonce"`
+	// IssuedAt is the attester's time in seconds since the Unix epoch. A
+	// timestamped document carries it, and no other does.
+	IssuedAt            *int64 `json:"issued_at,omitzero"`
 	ReportData          string `json:"report_data"`
 	ReportDataAlgorithm string `json:"report_data_algorithm"`
 }
 
 func (c *challenge) parse() error {
-	if c.ReportDataAlgorithm != ReportDataV1Algorithm {
+	switch c.ReportDataAlgorithm {
+	case ReportDataV1Algorithm:
+		if c.IssuedAt != nil {
+			return fmt.Errorf("challenge.issued_at requires challenge.report_data_algorithm %q", ReportDataV2Algorithm)
+		}
+	case ReportDataV2Algorithm:
+		if c.IssuedAt == nil || *c.IssuedAt < 0 {
+			return fmt.Errorf("challenge.report_data_algorithm %q requires a challenge.issued_at that is not negative", ReportDataV2Algorithm)
+		}
+	default:
 		return fmt.Errorf("unsupported challenge.report_data_algorithm %q", c.ReportDataAlgorithm)
 	}
 	if _, err := canonical.DecodeLowerHex("challenge.nonce", c.Nonce, NonceSize); err != nil {
@@ -336,6 +368,39 @@ func ComputeReportData(nonce, cryptoMaterialHash, deviceEvidenceHash []byte) ([6
 	return out, nil
 }
 
+// TimestampNonce derives the nonce of the document issued at issuedAt, per
+// the https://tinfoil.sh/timestamp-nonce/v1 algorithm. No verifier chooses
+// it: the attester collects its device evidence under it, which ties that
+// evidence to the document.
+func TimestampNonce(issuedAt time.Time) []byte {
+	h := sha256.New()
+	h.Write([]byte(TimestampNonceV1Algorithm))
+	h.Write(unixSeconds(issuedAt))
+	return h.Sum(nil)
+}
+
+// ComputeTimestampedReportData derives the 64-byte REPORT_DATA of a
+// timestamped document per the https://tinfoil.sh/report-data/v2 algorithm:
+// SHA-256 over the algorithm URI, the time to the second, and the two
+// 32-byte section hashes.
+func ComputeTimestampedReportData(issuedAt time.Time, cryptoMaterialHash, deviceEvidenceHash []byte) ([64]byte, error) {
+	var out [64]byte
+	if len(cryptoMaterialHash) != 32 || len(deviceEvidenceHash) != 32 {
+		return out, fmt.Errorf("report data inputs must be 32 bytes each (got %d, %d)", len(cryptoMaterialHash), len(deviceEvidenceHash))
+	}
+	h := sha256.New()
+	h.Write([]byte(ReportDataV2Algorithm))
+	h.Write(unixSeconds(issuedAt))
+	h.Write(cryptoMaterialHash)
+	h.Write(deviceEvidenceHash)
+	copy(out[:32], h.Sum(nil))
+	return out, nil
+}
+
+func unixSeconds(t time.Time) []byte {
+	return binary.BigEndian.AppendUint64(nil, uint64(t.Unix()))
+}
+
 // RandomNonce generates a cryptographically random 32-byte challenge nonce.
 func RandomNonce() ([]byte, error) {
 	nonce := make([]byte, NonceSize)
@@ -364,6 +429,22 @@ func Parse(docBytes, expectedNonce []byte) (*Document, error) {
 		return nil, err
 	}
 	if err := doc.bind(expectedNonce); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// ParseTimestamped strictly parses a timestamped v3 document, as Parse does
+// one that answers a nonce, and checks its bindings against the time it
+// carries, which IssuedAt returns. Whether that time is recent enough is for
+// the caller to judge, once the quote proves the hardware bound the
+// REPORT_DATA. A document that answers a nonce is rejected.
+func ParseTimestamped(docBytes []byte) (*Document, error) {
+	doc, err := decode(docBytes)
+	if err != nil {
+		return nil, err
+	}
+	if err := doc.bindTimestamp(); err != nil {
 		return nil, err
 	}
 	return doc, nil
@@ -512,26 +593,74 @@ func (d *Document) ExpectedReportData() (reportData [64]byte, ok bool) {
 	return d.reportData, true
 }
 
+// IssuedAt returns the time a timestamped document carries. ok is false for
+// a document that answers a nonce, and for one that did not come from
+// ParseTimestamped.
+func (d *Document) IssuedAt() (issuedAt time.Time, ok bool) {
+	if d == nil || !d.bound || d.challenge.IssuedAt == nil {
+		return time.Time{}, false
+	}
+	return time.Unix(*d.challenge.IssuedAt, 0).UTC(), true
+}
+
 // bind checks the challenge bindings of a decoded document against the
 // caller's nonce and records the recomputed REPORT_DATA.
 func (d *Document) bind(expectedNonce []byte) error {
+	if d.challenge.IssuedAt != nil {
+		return fmt.Errorf("a timestamped document answers no nonce")
+	}
 	if d.challenge.Nonce != hex.EncodeToString(expectedNonce) {
 		return fmt.Errorf("challenge nonce does not match the expected nonce")
 	}
-
-	cryptoHash := sha256.Sum256(d.cryptoMaterialBytes)
-	deviceHash := sha256.Sum256(d.deviceEvidenceBytes)
-	if hex.EncodeToString(cryptoHash[:]) != d.endorsed.CryptoMaterialHash {
-		return fmt.Errorf("crypto_material hash does not match cpu_evidence.endorsed.crypto_material_hash")
+	cryptoHash, deviceHash, err := d.sectionHashes()
+	if err != nil {
+		return err
 	}
-	if hex.EncodeToString(deviceHash[:]) != d.endorsed.DeviceEvidenceHash {
-		return fmt.Errorf("device_evidence hash does not match cpu_evidence.endorsed.device_evidence_hash")
-	}
-
 	reportData, err := ComputeReportData(expectedNonce, cryptoHash[:], deviceHash[:])
 	if err != nil {
 		return err
 	}
+	return d.record(reportData)
+}
+
+// bindTimestamp checks the challenge bindings of a decoded document against
+// the time it carries and records the recomputed REPORT_DATA.
+func (d *Document) bindTimestamp() error {
+	if d.challenge.IssuedAt == nil {
+		return fmt.Errorf("document carries no challenge.issued_at")
+	}
+	issuedAt := time.Unix(*d.challenge.IssuedAt, 0)
+	if d.challenge.Nonce != hex.EncodeToString(TimestampNonce(issuedAt)) {
+		return fmt.Errorf("challenge nonce does not match the one derived from challenge.issued_at")
+	}
+	cryptoHash, deviceHash, err := d.sectionHashes()
+	if err != nil {
+		return err
+	}
+	reportData, err := ComputeTimestampedReportData(issuedAt, cryptoHash[:], deviceHash[:])
+	if err != nil {
+		return err
+	}
+	return d.record(reportData)
+}
+
+// sectionHashes recomputes the hashes of the endorsed sections and checks
+// them against the ones the document carries.
+func (d *Document) sectionHashes() (cryptoHash, deviceHash [32]byte, err error) {
+	cryptoHash = sha256.Sum256(d.cryptoMaterialBytes)
+	deviceHash = sha256.Sum256(d.deviceEvidenceBytes)
+	if hex.EncodeToString(cryptoHash[:]) != d.endorsed.CryptoMaterialHash {
+		return cryptoHash, deviceHash, fmt.Errorf("crypto_material hash does not match cpu_evidence.endorsed.crypto_material_hash")
+	}
+	if hex.EncodeToString(deviceHash[:]) != d.endorsed.DeviceEvidenceHash {
+		return cryptoHash, deviceHash, fmt.Errorf("device_evidence hash does not match cpu_evidence.endorsed.device_evidence_hash")
+	}
+	return cryptoHash, deviceHash, nil
+}
+
+// record checks the recomputed REPORT_DATA against the one the document
+// carries and marks the document bound.
+func (d *Document) record(reportData [64]byte) error {
 	if hex.EncodeToString(reportData[:]) != d.challenge.ReportData {
 		return fmt.Errorf("challenge report_data does not match the recomputed value")
 	}
