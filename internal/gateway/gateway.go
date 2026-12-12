@@ -45,7 +45,7 @@ const (
 	cacheSaltField = "cache_salt"
 	// Derive the salt and the cache-prefix key from the secret and API key.
 	cacheSaltDomainTag  = "tinfoil/client-cache-salt/v2"
-	cacheRouteDomainTag = "tinfoil/client-cache-route/v2"
+	cacheRouteDomainTag = "tinfoil/client-cache-route/v3"
 )
 
 // gatewayPolicy serves the models that it has pins for, and the others from
@@ -221,7 +221,8 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 }
 
 // Transport seals each request to a verified replica of the model it names.
-// Cache prefixes keep conversations on the same replica across requests.
+// Cache prefixes keep conversations whose prompts reach minPrefixPromptBytes
+// on the same replica across requests.
 type Transport struct {
 	build    func(replica) (*verifiedReplicaTransport, error)
 	catalog  func(context.Context) (Catalog, error)
@@ -559,7 +560,7 @@ func (t *Transport) prepare(req *http.Request) error {
 			req.Header.Set(modelHeader, model)
 		}
 		if scoped {
-			body, err = t.scopeCache(req.Header, fields, body)
+			body, err = t.scopeCache(req.Header, req.URL.Path, fields, body)
 			if err != nil {
 				return err
 			}
@@ -641,7 +642,7 @@ func prepareMultipart(req *http.Request, boundary string) error {
 }
 
 // The engine only needs the salt; the secret itself never leaves the client.
-func (t *Transport) scopeCache(h http.Header, fields map[string]json.RawMessage, body []byte) ([]byte, error) {
+func (t *Transport) scopeCache(h http.Header, path string, fields map[string]json.RawMessage, body []byte) ([]byte, error) {
 	var secret string
 	json.Unmarshal(fields[cachesecret.Field], &secret)
 	if secret = cmp.Or(secret, t.secret); secret == "" {
@@ -654,13 +655,13 @@ func (t *Transport) scopeCache(h http.Header, fields map[string]json.RawMessage,
 		return nil, errs.Configuration(fmt.Errorf("deriving the cache salt: %w", err))
 	}
 	h.Del(cachePrefixHeader)
-	if head := promptHead(fields); head != nil {
+	if input := prefixInput(path, fields); input != nil {
 		key, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheRouteDomainTag, sha256.Size)
 		if err != nil {
 			return nil, errs.Configuration(fmt.Errorf("deriving the cache prefix key: %w", err))
 		}
 		mac := hmac.New(sha256.New, key)
-		mac.Write(head)
+		mac.Write(input)
 		h.Set(cachePrefixHeader, hex.EncodeToString(mac.Sum(nil)))
 	}
 	delete(fields, cachesecret.Field)
@@ -676,28 +677,6 @@ func bearerCredential(authorization string) string {
 		return ""
 	}
 	return strings.TrimSpace(credential)
-}
-
-// The first element is the prefix later turns of a conversation share.
-func promptHead(fields map[string]json.RawMessage) json.RawMessage {
-	var instructions string
-	if json.Unmarshal(fields["instructions"], &instructions) == nil && instructions != "" {
-		return fields["instructions"]
-	}
-	for _, name := range []string{"messages", "input", "prompt"} {
-		raw, ok := fields[name]
-		if !ok || bytes.Equal(raw, []byte("null")) {
-			continue
-		}
-		var items []json.RawMessage
-		if json.Unmarshal(raw, &items) != nil {
-			return raw
-		}
-		if len(items) > 0 {
-			return items[0]
-		}
-	}
-	return nil
 }
 
 func closeIdleConnections(rt http.RoundTripper) {
