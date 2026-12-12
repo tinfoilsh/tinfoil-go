@@ -59,11 +59,32 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 // GetWithHeader fetches target as Get does, and also returns the headers of a
 // successful response.
 func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
+	return GetWithRequestHeader(ctx, target, nil, limit, what)
+}
+
+// StatusError is the cause of the network error that a fetch reports for a
+// response whose status is not a success.
+type StatusError struct {
+	Target string
+	Code   int
+	Status string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("HTTP GET %s: %d %s", e.Target, e.Code, e.Status)
+}
+
+// GetWithRequestHeader fetches target as GetWithHeader does, with the fields
+// of request added to the request's headers.
+func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, nil, errs.Configuration(err)
+	}
+	for name, values := range request {
+		req.Header[name] = values
 	}
 	req.Header.Set(sdkNameHeader, sdkinfo.Name)
 	req.Header.Set(sdkVersionHeader, sdkinfo.Version())
@@ -96,7 +117,7 @@ func GetWithHeader(ctx context.Context, target string, limit int, what string) (
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode > 299 {
-		return nil, nil, errs.Network(fmt.Errorf("HTTP GET %s: %d %s", target, resp.StatusCode, resp.Status))
+		return nil, nil, errs.Network(&StatusError{Target: target, Code: resp.StatusCode, Status: resp.Status})
 	}
 	// LimitReader truncates silently. Reading one byte past the limit tells an
 	// oversized response apart from one of exactly the maximum size.
