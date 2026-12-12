@@ -26,13 +26,18 @@ func WithEHBP(next http.RoundTripper, e *enclave.Enclave) *Transport {
 }
 
 // ehbpMode seals bodies to the attested HPKE key and sends them over next.
-type ehbpMode struct{ next http.RoundTripper }
+type ehbpMode struct {
+	next http.RoundTripper
+	// withoutMLKEM768X25519 stands in, in tests, for a platform that can't
+	// implement MLKEM768-X25519. Go's crypto/hpke implements it on every
+	// platform, so the SDK never sets it.
+	withoutMLKEM768X25519 bool
+}
 
 func (ehbpMode) validateRequest(req *http.Request) error { return CheckEHBP(req) }
 
 func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, error) {
-	key, ok := v.HPKEPublicKey()
-	format, _ := v.HPKEPublicKeyFormat()
+	key, format, ok := sealingKey(v, !m.withoutMLKEM768X25519)
 	if !ok {
 		return nil, errs.Attestation(errors.New("document endorses no HPKE key; cannot use the EHBP transport mode (use the TLS transport mode)"))
 	}
@@ -45,6 +50,27 @@ func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, e
 		return nil, errs.Attestation(fmt.Errorf("failed to create EHBP transport: %w", err))
 	}
 	return &ehbpRoundTripper{sealing: sealing}, nil
+}
+
+// sealingKey returns the attested HPKE key that EHBP seals to, and its
+// format: the hpke-pq key when the document endorses one and hybrid is true,
+// meaning that the platform implements MLKEM768-X25519, and the hpke key
+// otherwise. ok is false when the document endorses no hpke key, even if it
+// endorses an hpke-pq key. The choice depends on the attested items alone; an
+// hpke-pq key that later fails to parse is an error, and never a reason to
+// fall back to the hpke key.
+func sealingKey(v *verify.VerifiedFacts, hybrid bool) (key, format string, ok bool) {
+	key, ok = v.HPKEPublicKey()
+	if !ok {
+		return "", "", false
+	}
+	format, _ = v.HPKEPublicKeyFormat()
+	if hybrid {
+		if pq, ok := v.HPKEPQPublicKey(); ok {
+			return pq, document.KeyMLKEM768X25519HPKEV1Format, true
+		}
+	}
+	return key, format, true
 }
 
 // hpkeKEMs maps each HPKE key format to the KEM that seals to its keys.

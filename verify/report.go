@@ -156,16 +156,19 @@ type MeasuredFacts struct {
 	// CPU is set only once the quote step passed, so what it holds came
 	// from the hardware.
 	CPU *CPUEvidence
-	// TLSPublicKeyFP and HPKEPublicKeyFP identify the channel keys that the
+	// TLSPublicKeyFP, HPKEPublicKeyFP and HPKEPQPublicKeyFP identify the
+	// channel keys that the
 	// document endorses, or are empty when it endorses none. Only the policy
 	// step binds them to the enclave, so in a rejected report they are
 	// always unverified. TLSPublicKeyFP is the SPKI SHA-256 fingerprint that
 	// VerifiedFacts.TLSPublicKeyFP returns, and HPKEPublicKeyFP is the
 	// lowercase-hex SHA-256 of the bytes of the HPKE public key that
 	// VerifiedFacts.HPKEPublicKey returns, in either HPKE key format, never
-	// the key.
-	TLSPublicKeyFP  string
-	HPKEPublicKeyFP string
+	// the key. HPKEPQPublicKeyFP is the same fingerprint of the key that
+	// VerifiedFacts.HPKEPQPublicKey returns.
+	TLSPublicKeyFP    string
+	HPKEPublicKeyFP   string
+	HPKEPQPublicKeyFP string
 }
 
 func (m *MeasuredFacts) clone() *MeasuredFacts {
@@ -188,7 +191,7 @@ type CPUEvidence struct {
 }
 
 // HPKEPublicKeyFP returns the fingerprint that MeasuredFacts.HPKEPublicKeyFP
-// reports for key, an HPKE public key in lowercase hex as the document
+// and MeasuredFacts.HPKEPQPublicKeyFP report for key, an HPKE public key in lowercase hex as the document
 // endorses it: the lowercase-hex SHA-256 of the key's bytes. ok is false if
 // key is not hex.
 func HPKEPublicKeyFP(key string) (fp string, ok bool) {
@@ -206,6 +209,9 @@ func measuredKeys(items []document.CryptoMaterialItem) *MeasuredFacts {
 	m.TLSPublicKeyFP, _ = CryptoMaterialData(items, document.CryptoMaterialIDTLS, document.KeySPKIFPSHA256V1Format)
 	if key, _, ok := HPKEPublicKeyItem(items); ok {
 		m.HPKEPublicKeyFP, _ = HPKEPublicKeyFP(key)
+	}
+	if key, ok := CryptoMaterialData(items, document.CryptoMaterialIDHPKEPQ, document.KeyMLKEM768X25519HPKEV1Format); ok {
+		m.HPKEPQPublicKeyFP, _ = HPKEPublicKeyFP(key)
 	}
 	return m
 }

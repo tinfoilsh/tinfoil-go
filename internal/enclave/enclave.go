@@ -291,9 +291,11 @@ func (e *Enclave) checkVerification(v *verify.VerifiedFacts) error {
 	return nil
 }
 
-// validateTransportKeys requires the keys a transport binds traffic to: the
-// TLS key, and the HPKE key when the document endorses one. An hpke item in a
-// format other than the HPKE key formats fails under either transport.
+// validateTransportKeys requires the keys that a transport binds traffic to:
+// the TLS key, the hpke key in either HPKE key format when the document
+// endorses one, and the hpke-pq key in the MLKEM768-X25519 format when the
+// document endorses one. A key in another format fails under either
+// transport. A missing hpke key fails only under EHBP, when it seals.
 func validateTransportKeys(v *verify.VerifiedFacts) error {
 	if err := keyFormat(v, document.CryptoMaterialIDTLS, document.KeySPKIFPSHA256V1Format); err != nil {
 		return errs.Attestation(err)
@@ -302,6 +304,9 @@ func validateTransportKeys(v *verify.VerifiedFacts) error {
 		return errs.Attestation(errNoTLSKey)
 	}
 	if err := keyFormat(v, document.CryptoMaterialIDHPKE, document.KeyX25519HPKEV1Format, document.KeyMLKEM768X25519HPKEV1Format); err != nil {
+		return errs.Attestation(err)
+	}
+	if err := keyFormat(v, document.CryptoMaterialIDHPKEPQ, document.KeyMLKEM768X25519HPKEV1Format); err != nil {
 		return errs.Attestation(err)
 	}
 	return nil

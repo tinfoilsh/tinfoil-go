@@ -247,24 +247,28 @@ func TestEnclaveHTTPClientUsesItsTransport(t *testing.T) {
 
 // testModelPins is a valid pin set for tests in which the pinned model is
 // never requested.
-var testModelPins = map[string]ModelPin{"pinned": {Repo: "tinfoilsh/pinned"}}
+var testModelPins = map[string]ModelPin{"pinned": {Project: "tinfoil-inference/pinned"}}
 
 func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	catalog := Catalog{
-		"pinned":   {Repo: "tinfoilsh/pinned", Hosts: []string{"a.example"}},
+		"pinned":   {Project: "tinfoil-inference/pinned", Hosts: []string{"a.example"}},
+		"legacy":   {Repo: "tinfoilsh/legacy", Hosts: []string{"d.example"}},
 		"unpinned": {Repo: "tinfoilsh/unpinned", Hosts: []string{"b.example"}},
 		"project":  {Project: "tinfoil-inference/project", Hosts: []string{"c.example"}},
 	}
 	gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{
-		Catalog:         func() Catalog { return catalog },
-		ModelPins:       map[string]ModelPin{"pinned": {Repo: "tinfoilsh/pinned@v1"}},
+		Catalog: func() Catalog { return catalog },
+		ModelPins: map[string]ModelPin{
+			"pinned": {Project: "tinfoil-inference/pinned@v1"},
+			"legacy": {Repo: "tinfoilsh/legacy@v1"},
+		},
 		UserCacheSecret: "test-secret",
 	})
 	require.NoError(t, err)
 	require.Equal(t, "https://inference-gateway.tinfoil.sh/", gw.BaseURL())
 	models, err := gw.Models(context.Background())
 	require.NoError(t, err)
-	require.Equal(t, []string{"pinned", "project"}, models)
+	require.Equal(t, []string{"legacy", "pinned", "project"}, models)
 	_, err = gw.EnsureVerified(context.Background(), "unpinned")
 	require.ErrorIs(t, err, ErrConfiguration, "a model that the catalog lists with a repository alone and that has no pin is refused")
 	resp, err := gw.Post(gw.BaseURL()+"v1/chat/completions", "application/json", strings.NewReader(`{"model":"unpinned"}`))
@@ -282,11 +286,15 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 func TestNewGatewayHTTPClientRejectsInvalidOptions(t *testing.T) {
 	catalog := func() Catalog { return Catalog{} }
 	for name, opts := range map[string]*GatewayOptions{
-		"plaintext URL":         {URL: "http://gateway.example/", ModelPins: testModelPins, Catalog: catalog},
-		"pin outside tinfoilsh": {ModelPins: map[string]ModelPin{"m": {Repo: "acme/m"}}, Catalog: catalog},
-		"invalid pin reference": {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m@"}}, Catalog: catalog},
-		"invalid policy":        {Policy: verify.Policy{FreshnessMaxAge: -1}, ModelPins: testModelPins, Catalog: catalog},
-		"invalid pin policy":    {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m", Policy: &verify.Policy{FreshnessMaxAge: -1}}}, Catalog: catalog},
+		"plaintext URL":                     {URL: "http://gateway.example/", ModelPins: testModelPins, Catalog: catalog},
+		"pin outside tinfoilsh":             {ModelPins: map[string]ModelPin{"m": {Repo: "acme/m"}}, Catalog: catalog},
+		"invalid pin reference":             {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m@"}}, Catalog: catalog},
+		"project and repository":            {ModelPins: map[string]ModelPin{"m": {Project: "tinfoil-inference/m", Repo: "tinfoilsh/m"}}, Catalog: catalog},
+		"neither project nor repository":    {ModelPins: map[string]ModelPin{"m": {}}, Catalog: catalog},
+		"project outside tinfoil-inference": {ModelPins: map[string]ModelPin{"m": {Project: "tinfoilsh/m"}}, Catalog: catalog},
+		"invalid project reference":         {ModelPins: map[string]ModelPin{"m": {Project: "tinfoil-inference/m@"}}, Catalog: catalog},
+		"invalid policy":                    {Policy: verify.Policy{FreshnessMaxAge: -1}, ModelPins: testModelPins, Catalog: catalog},
+		"invalid pin policy":                {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m", Policy: &verify.Policy{FreshnessMaxAge: -1}}}, Catalog: catalog},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gw, err := NewGatewayHTTPClient(t.Context(), opts)
@@ -415,10 +423,11 @@ func TestLiveVerificationCheck(t *testing.T) {
 		return catalog, model
 	}
 
-	// pinsOf pins a model that the catalog serves from a repository alone.
+	// pinsOf pins a model to the project that the catalog names for it, or
+	// to its repository when the catalog names no project.
 	pinsOf := func(catalog Catalog, model string) map[string]ModelPin {
 		if catalog[model].Project != "" {
-			return nil
+			return map[string]ModelPin{model: {Project: catalog[model].Project}}
 		}
 		return map[string]ModelPin{model: {Repo: catalog[model].Repo}}
 	}

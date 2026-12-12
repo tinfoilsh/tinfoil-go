@@ -144,7 +144,7 @@ anything itself:
 
 | Fact | Set once |
 |---|---|
-| `Measured.TLSPublicKeyFP`, `Measured.HPKEPublicKeyFP` | The envelope passed. Only the policy step binds them to the enclave, so in a failed report they are unverified. The HPKE value is the SHA-256 of the key, never the key |
+| `Measured.TLSPublicKeyFP`, `Measured.HPKEPublicKeyFP`, `Measured.HPKEPQPublicKeyFP` | The envelope passed. Only the policy step binds them to the enclave, so in a failed report they are unverified. The HPKE values are the SHA-256 of the `hpke` key and of the optional `hpke-pq` key, never the keys |
 | `Expected` (identities and `CodeMeasurement`) | Provenance passed or was skipped |
 | `Measured.CPU.Measurement` | The quote passed. A quote whose authentication failed is never parsed to show its registers |
 | `Expected.Measurement`, every register that the quote must attest, including the TDX platform registers | The policy step resolved them, even if a later check of that step failed |

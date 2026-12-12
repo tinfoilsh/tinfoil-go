@@ -134,6 +134,26 @@ func TestHPKEKeyFormatsCrossTheBridge(t *testing.T) {
 	assert.Equal(t, document.KeyMLKEM768X25519HPKEV1Format, HPKEKeyMLKEM768X25519Format)
 }
 
+// An hpke-pq item crosses the bridge next to the hpke item, under the id that
+// HPKEPQItemID names.
+func TestHPKEPQItemCrossesTheBridge(t *testing.T) {
+	fields := sampleFields()
+	pq := document.CryptoMaterialItem{ID: HPKEPQItemID, Format: HPKEKeyMLKEM768X25519Format, Data: "d00d"}
+	fields.CryptoMaterial = append(fields.CryptoMaterial, pq)
+	got := decodeResult(t, mustEncode(t, verifytest.Passed(verifytest.New(fields))))
+	assert.Equal(t, "cafebabe", got.key(HPKEItemID, HPKEKeyX25519Format))
+	assert.Equal(t, "d00d", got.key(HPKEPQItemID, HPKEKeyMLKEM768X25519Format))
+	assert.Equal(t, document.CryptoMaterialIDHPKE, HPKEItemID)
+	assert.Equal(t, "hpke-pq", HPKEPQItemID)
+}
+
+func mustEncode(t *testing.T, report *verify.VerificationReport) string {
+	t.Helper()
+	encoded, err := encode(toResultJSON(report, nil))
+	require.NoError(t, err)
+	return encoded
+}
+
 // The appraisal time comes from the report's metadata. The host and the
 // verifying SDK are the caller's: nothing attests either.
 func TestVerificationKeepsAppraisalTimeOnly(t *testing.T) {
@@ -164,7 +184,7 @@ func TestRejectionResult(t *testing.T) {
 			Artifact:        verify.ArtifactVerification{Source: verify.SourceEndorsement, Repo: "tinfoilsh/repo", Digest: "d0"},
 			CodeMeasurement: measurement.ExpectedSEVSNP{Launch: &launch},
 		},
-		Measured: &verify.MeasuredFacts{TLSPublicKeyFP: "aa", HPKEPublicKeyFP: "bb"},
+		Measured: &verify.MeasuredFacts{TLSPublicKeyFP: "aa", HPKEPublicKeyFP: "bb", HPKEPQPublicKeyFP: "cc"},
 	}
 	rejected.Report.Metadata.VerifiedAt = time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	encoded, err := encode(toResultJSON(nil, rejected))
@@ -187,7 +207,7 @@ func TestRejectionResult(t *testing.T) {
 			"artifact":         map[string]any{"source": "endorsement", "repo": "tinfoilsh/repo", "digest": "d0"},
 			"code_measurement": map[string]any{"platform": "sev-snp", "launch": launch.String()},
 		},
-		"measured": map[string]any{"tls_public_key_fp": "aa", "hpke_public_key_fp": "bb"},
+		"measured": map[string]any{"tls_public_key_fp": "aa", "hpke_public_key_fp": "bb", "hpke_pq_public_key_fp": "cc"},
 	}, report["partial_facts"])
 	assert.Equal(t, map[string]any{"verified_at": "2026-09-26T12:00:00Z"}, report["metadata"])
 }
