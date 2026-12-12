@@ -236,7 +236,7 @@ func TestSealUploadReplay(t *testing.T) {
 const (
 	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","messages":[{"role":"user","content":"hello"}]}`
 	specCacheSalt   = "DpKycpNLBpMrAyjpNCVBx66rSpZVwsZJPz5Ty66bBy8"
-	specCachePrefix = "ede1ce81b1779c5d9431ab8d3a073b06a8507da5cc3178ff385c13cef8ff02f6"
+	specCachePrefix = "bb740d0959bbedefd64313c549e35475238b35a15920b0e05745a5e7a1895ec0"
 )
 
 func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {

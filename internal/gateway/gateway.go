@@ -45,14 +45,7 @@ const (
 	cacheSaltField = "cache_salt"
 	// Derive the salt and the cache-prefix key from the secret and API key.
 	cacheSaltDomainTag  = "tinfoil/client-cache-salt/v2"
-	cacheRouteDomainTag = "tinfoil/client-cache-route/v2"
-	// minPrefixPromptBytes is the router's floor: a shorter prompt carries
-	// no cache prefix, unless the request has a prompt_cache_key.
-	minPrefixPromptBytes = 4096
-	promptCacheKeyField  = "prompt_cache_key"
-	chatCompletionsPath  = "/chat/completions"
-	completionsPath      = "/completions"
-	responsesPath        = "/responses"
+	cacheRouteDomainTag = "tinfoil/client-cache-route/v3"
 )
 
 // gatewayPolicy serves the models that it has pins for, and the others from
@@ -662,13 +655,13 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 		return nil, errs.Configuration(fmt.Errorf("deriving the cache salt: %w", err))
 	}
 	h.Del(cachePrefixHeader)
-	if head := promptHead(fields); head != nil && prefixed(path, fields) {
+	if input := prefixInput(path, fields); input != nil {
 		key, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheRouteDomainTag, sha256.Size)
 		if err != nil {
 			return nil, errs.Configuration(fmt.Errorf("deriving the cache prefix key: %w", err))
 		}
 		mac := hmac.New(sha256.New, key)
-		mac.Write(head)
+		mac.Write(input)
 		h.Set(cachePrefixHeader, hex.EncodeToString(mac.Sum(nil)))
 	}
 	delete(fields, cachesecret.Field)
@@ -684,91 +677,6 @@ func bearerCredential(authorization string) string {
 		return ""
 	}
 	return strings.TrimSpace(credential)
-}
-
-// The first element is the prefix later turns of a conversation share.
-func promptHead(fields map[string]json.RawMessage) json.RawMessage {
-	var instructions string
-	if json.Unmarshal(fields["instructions"], &instructions) == nil && instructions != "" {
-		return fields["instructions"]
-	}
-	for _, name := range []string{"messages", "input", "prompt"} {
-		raw, ok := fields[name]
-		if !ok || bytes.Equal(raw, []byte("null")) {
-			continue
-		}
-		var items []json.RawMessage
-		if json.Unmarshal(raw, &items) != nil {
-			return raw
-		}
-		if len(items) > 0 {
-			return items[0]
-		}
-	}
-	return nil
-}
-
-// prefixed reports whether the router would keep the request on a replica by
-// its prefix: one with a prompt_cache_key, or with a prompt of at least
-// minPrefixPromptBytes.
-func prefixed(path string, fields map[string]json.RawMessage) bool {
-	var key string
-	if json.Unmarshal(fields[promptCacheKeyField], &key) == nil && key != "" {
-		return true
-	}
-	return promptLen(path, fields) >= minPrefixPromptBytes
-}
-
-// promptLen is the router's measure of a prompt: the string bytes of tools
-// and of every message's content.
-func promptLen(path string, fields map[string]json.RawMessage) int {
-	value := func(name string) (v any) {
-		json.Unmarshal(fields[name], &v)
-		return v
-	}
-	n := valueLen(value("tools"))
-	switch {
-	case strings.HasSuffix(path, chatCompletionsPath):
-		n += messageContentLen(value("messages"))
-	case strings.HasSuffix(path, completionsPath):
-		n += valueLen(value("prompt"))
-	case strings.HasSuffix(path, responsesPath):
-		n += valueLen(value("instructions")) + messageContentLen(value("input"))
-	}
-	return n
-}
-
-// messageContentLen sums valueLen over the content of each message of a
-// list, and measures any other value directly.
-func messageContentLen(v any) int {
-	list, ok := v.([]any)
-	if !ok {
-		return valueLen(v)
-	}
-	n := 0
-	for _, m := range list {
-		if message, ok := m.(map[string]any); ok {
-			n += valueLen(message["content"])
-		}
-	}
-	return n
-}
-
-// valueLen sums the string bytes reachable from v.
-func valueLen(v any) (n int) {
-	switch x := v.(type) {
-	case string:
-		n = len(x)
-	case []any:
-		for _, e := range x {
-			n += valueLen(e)
-		}
-	case map[string]any:
-		for _, e := range x {
-			n += valueLen(e)
-		}
-	}
-	return n
 }
 
 func closeIdleConnections(rt http.RoundTripper) {
