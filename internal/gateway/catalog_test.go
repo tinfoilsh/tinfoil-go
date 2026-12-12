@@ -181,13 +181,19 @@ func TestCatalogCacheRefreshesWithoutBlocking(t *testing.T) {
 	})
 }
 
-func TestTransportRefreshesFetchedCatalog(t *testing.T) {
+func TestTransportRefreshesTheGatewaysModelList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		served := `{"old": {"repo": "tinfoilsh/old", "hosts": ["a.example"]}}`
+		served := `{"object": "list", "data": [{"id": "old", "repo": "tinfoilsh/old"}, {"id": "untrusted", "repo": "another/old"}]}`
 		original := http.DefaultTransport
 		defer func() { http.DefaultTransport = original }()
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			require.Equal(t, "https://gateway.example/catalog", req.URL.String())
+			if req.URL.Path == "/replica-attestation" {
+				picked := newResponse(http.StatusOK, "document")
+				picked.Header.Set(sealHeader, "label")
+				picked.Header.Set(repoHeader, "tinfoilsh/added")
+				return picked, nil
+			}
+			require.Equal(t, "https://gateway.example/v1/models", req.URL.String())
 			return newResponse(http.StatusOK, served), nil
 		})
 		pins := map[string]ModelPin{"old": {Repo: "tinfoilsh/old"}, "new": {Repo: "tinfoilsh/new"}}
@@ -199,13 +205,14 @@ func TestTransportRefreshesFetchedCatalog(t *testing.T) {
 			return models
 		}
 		require.Equal(t, []string{"old"}, models())
-		served = `{"new": {"repo": "tinfoilsh/new", "hosts": ["b.example"]}, "added": {"repo": "tinfoilsh/added", "hosts": ["c.example"]}}`
+		served = `{"object": "list", "data": [{"id": "new", "repo": "tinfoilsh/new"}, {"id": "added", "repo": "tinfoilsh/added"}]}`
 		time.Sleep(catalogRefreshInterval)
 		require.Equal(t, []string{"old"}, models())
 		synctest.Wait()
-		require.Equal(t, []string{"new"}, models(), "the gateway's catalog is refreshed, and a model that it adds is not served unless it is pinned")
+		require.Equal(t, []string{"new"}, models(), "the gateway's model list is refreshed, and a model that it adds is not served unless it is pinned")
 		_, err = tr.EnsureVerified(context.Background(), "added")
-		require.ErrorIs(t, err, errs.ErrConfiguration, "a model that a refresh adds is refused without contacting a replica")
+		require.ErrorIs(t, err, errs.ErrConfiguration, "a model without a pin that the gateway names no project for is refused before its replica's document is verified")
+		require.Empty(t, tr.Replicas())
 	})
 }
 

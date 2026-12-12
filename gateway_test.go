@@ -39,10 +39,10 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 					mu.Lock()
 					fetched = append(fetched, req.URL.String())
 					mu.Unlock()
-					if req.URL.String() == tc.root+"catalog" {
+					if req.URL.String() == tc.root+"v1/models" {
 						return &http.Response{
 							StatusCode: http.StatusOK,
-							Body:       io.NopCloser(strings.NewReader(`{"m": {"project": "tinfoil-inference/m", "hosts": ["replica.example"]}}`)),
+							Body:       io.NopCloser(strings.NewReader(`{"object": "list", "data": [{"id": "m", "project": "tinfoil-inference/m"}]}`)),
 							Request:    req,
 						}, nil
 					}
@@ -53,7 +53,7 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 					URL:       tc.gatewayURL,
 				})
 				require.NoError(t, err)
-				require.Equal(t, []string{tc.root + "catalog"}, fetched, "the catalog is fetched under the gateway's URL")
+				require.Equal(t, []string{tc.root + "v1/models"}, fetched, "the model list is fetched under the gateway's URL")
 				require.Equal(t, strings.TrimSuffix(tc.root, "/"), strings.TrimSuffix(gw.BaseURL(), "/"))
 
 				var sent []string
@@ -68,15 +68,14 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 					Model:    "m",
 					Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")},
 				})
-				require.ErrorIs(t, err, ErrNetwork, "the replica's attestation can't be fetched")
+				require.ErrorIs(t, err, ErrNetwork, "the gateway names no replica")
 				require.Equal(t, []string{tc.root + "v1/chat/completions"}, sent, "the request joins the API path under the gateway's URL")
 				mu.Lock()
 				defer mu.Unlock()
-				relayed := fetched[1:]
-				require.NotEmpty(t, relayed)
-				for _, u := range relayed {
-					require.True(t, strings.HasPrefix(u, tc.root+".well-known/tinfoil-attestation?"), "attestation is relayed under the gateway's URL: %s", u)
-					require.Contains(t, u, "&enclave=replica.example")
+				asked := fetched[1:]
+				require.NotEmpty(t, asked)
+				for _, u := range asked {
+					require.True(t, strings.HasPrefix(u, tc.root+"replica-attestation?nonce="), "the gateway is asked for a replica under its URL: %s", u)
 				}
 			})
 		})
