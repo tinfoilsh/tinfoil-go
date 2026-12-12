@@ -65,27 +65,28 @@ func TestNonceAndTimestampedDocumentsDoNotPassForEachOther(t *testing.T) {
 	assert.ErrorContains(t, err, "issued_at")
 
 	// Relabelled as the other kind, each still carries its own REPORT_DATA.
-	seconds := testIssuedAt.Unix()
 	_, err = ParseTimestamped(withChallenge(t, challenged, func(c *challenge) {
-		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = "", &seconds, ReportDataV2Algorithm
+		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = "", hex.EncodeToString(nonce[24:]), ReportDataV2Algorithm
 	}))
 	assert.ErrorContains(t, err, "report_data does not match")
 	_, err = Parse(withChallenge(t, timestamped, func(c *challenge) {
-		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(nonce), nil, ReportDataV1Algorithm
+		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(nonce), "", ReportDataV1Algorithm
 	}), nonce)
 	assert.ErrorContains(t, err, "report_data does not match")
 }
 
 func TestParseTimestampedRejectsAChangedChallenge(t *testing.T) {
 	docBytes, _ := buildTimestamped(t)
-	later, negative := testIssuedAt.Unix()+1, int64(-1)
+	later := hex.EncodeToString(TimestampNonce(testIssuedAt.Add(time.Second))[24:])
 	for name, tc := range map[string]struct {
 		edit func(*challenge)
 		want string
 	}{
-		"another time":        {func(c *challenge) { c.IssuedAt = &later }, "report_data does not match"},
-		"no time":             {func(c *challenge) { c.IssuedAt = nil }, "needs challenge.issued_at"},
-		"a time before 1970":  {func(c *challenge) { c.IssuedAt = &negative }, "needs challenge.issued_at"},
+		"another time":        {func(c *challenge) { c.IssuedAt = later }, "report_data does not match"},
+		"no time":             {func(c *challenge) { c.IssuedAt = "" }, "challenge.issued_at"},
+		"a short time":        {func(c *challenge) { c.IssuedAt = later[2:] }, "challenge.issued_at"},
+		"uppercase hex":       {func(c *challenge) { c.IssuedAt = "000000006B1C9F80" }, "challenge.issued_at"},
+		"a time out of range": {func(c *challenge) { c.IssuedAt = "0020000000000000" }, "out of range"},
 		"a nonce as well":     {func(c *challenge) { c.Nonce = hex.EncodeToString(testNonce()) }, "no challenge.nonce"},
 		"the nonce algorithm": {func(c *challenge) { c.ReportDataAlgorithm = ReportDataV1Algorithm }, "issued_at needs"},
 	} {
@@ -101,5 +102,7 @@ func TestBuildRejectsATimestampWithANonce(t *testing.T) {
 	_, err := Build(BuildInput{IssuedAt: testIssuedAt, Nonce: testNonce()}, quote)
 	assert.ErrorIs(t, err, ErrInvalidInput)
 	_, err = Build(BuildInput{IssuedAt: time.Unix(-1, 0)}, quote)
+	assert.ErrorIs(t, err, ErrInvalidInput)
+	_, err = Build(BuildInput{IssuedAt: time.Unix(maxIssuedAt+1, 0)}, quote)
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }

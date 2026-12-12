@@ -54,12 +54,11 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	nonce := slices.Clone(in.Nonce)
 	bound := challenge{Nonce: hex.EncodeToString(nonce), ReportDataAlgorithm: ReportDataV1Algorithm}
 	if !in.IssuedAt.IsZero() {
-		seconds := in.IssuedAt.Unix()
-		if len(nonce) != 0 || seconds < 0 {
-			return nil, fmt.Errorf("%w: a timestamped document takes no nonce and no time before 1970", ErrInvalidInput)
+		if seconds := in.IssuedAt.Unix(); len(nonce) != 0 || seconds < 0 || seconds > maxIssuedAt {
+			return nil, fmt.Errorf("%w: a timestamped document takes no nonce and a time from 1970 on", ErrInvalidInput)
 		}
 		nonce = TimestampNonce(in.IssuedAt)
-		bound = challenge{IssuedAt: &seconds, ReportDataAlgorithm: ReportDataV2Algorithm}
+		bound = challenge{IssuedAt: hex.EncodeToString(nonce[NonceSize-issuedAtSize:]), ReportDataAlgorithm: ReportDataV2Algorithm}
 	}
 	sections, err := endorse(bound.ReportDataAlgorithm, nonce, in.CryptoMaterial, in.DeviceEvidence)
 	if err != nil {
