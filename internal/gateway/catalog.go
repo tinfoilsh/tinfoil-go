@@ -31,6 +31,8 @@ const (
 	// trustedProjectNamespace is the config registry namespace of Tinfoil's
 	// model enclaves, which the client trusts without a pin.
 	trustedProjectNamespace = "tinfoil-inference/"
+	// maxCallerCatalogs is how many credentials' catalogs a transport keeps.
+	maxCallerCatalogs = 1024
 )
 
 type CatalogEntry struct {
@@ -50,6 +52,14 @@ type Catalog map[string]CatalogEntry
 // ctx.Err() with errors.Is. A failure that came first, or its own 10-second
 // limit, is a network error.
 func FetchCatalog(ctx context.Context, gatewayURL string) (Catalog, error) {
+	return fetchCatalog(ctx, gatewayURL, "")
+}
+
+// fetchCatalog is FetchCatalog for one caller: authorization is the
+// Authorization header of the caller's requests, and the gateway answers with
+// the replicas that serve it. Without one the gateway answers with the
+// replicas that serve a caller that has none of its own.
+func fetchCatalog(ctx context.Context, gatewayURL, authorization string) (Catalog, error) {
 	target, err := url.JoinPath(gatewayURL, catalogPath)
 	if err != nil {
 		return nil, errs.Configuration(err)
@@ -57,6 +67,9 @@ func FetchCatalog(ctx context.Context, gatewayURL string) (Catalog, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return nil, errs.Configuration(err)
+	}
+	if authorization != "" {
+		req.Header.Set("Authorization", authorization)
 	}
 	resp, err := (&http.Client{Timeout: catalogFetchTimeout, CheckRedirect: fetch.RefuseInsecureRedirects}).Do(req)
 	if err != nil {
@@ -167,4 +180,36 @@ func (c *catalogCache) load() (any, error) {
 		c.refreshAt = time.Now().Add(catalogRefreshInterval)
 	}
 	return catalog, err
+}
+
+// callerCatalogs keeps the gateway's catalog of each credential that sends
+// requests, since the gateway lists a caller the replicas that serve it.
+// When the table is full a new credential takes the place of one other.
+type callerCatalogs struct {
+	fetch func(ctx context.Context, authorization string) (Catalog, error)
+
+	mu     sync.Mutex
+	caches map[string]*catalogCache
+}
+
+func (c *callerCatalogs) get(ctx context.Context, authorization string) (Catalog, error) {
+	c.mu.Lock()
+	cache := c.caches[authorization]
+	if cache == nil {
+		if c.caches == nil {
+			c.caches = map[string]*catalogCache{}
+		}
+		if len(c.caches) >= maxCallerCatalogs {
+			// Whichever the map gives first: every other credential keeps
+			// its catalog.
+			for other := range c.caches {
+				delete(c.caches, other)
+				break
+			}
+		}
+		cache = &catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return c.fetch(ctx, authorization) }}
+		c.caches[authorization] = cache
+	}
+	c.mu.Unlock()
+	return cache.get(ctx)
 }

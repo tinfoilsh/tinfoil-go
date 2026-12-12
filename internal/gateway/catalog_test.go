@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -207,6 +208,73 @@ func TestTransportRefreshesFetchedCatalog(t *testing.T) {
 		_, err = tr.EnsureVerified(context.Background(), "added")
 		require.ErrorIs(t, err, errs.ErrConfiguration, "a model that a refresh adds is refused without contacting a replica")
 	})
+}
+
+func TestTransportSealsWithinTheCatalogOfARequestsCaller(t *testing.T) {
+	const reserving, other = "Bearer reserving-key", "Bearer other-key"
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	fetches := map[string]int{}
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, "https://gateway.example/catalog", req.URL.String())
+		authorization := req.Header.Get("Authorization")
+		fetches[authorization]++
+		host := "shared.example"
+		if authorization == reserving {
+			host = "own.example"
+		}
+		return newResponse(http.StatusOK, `{"`+sealTestModel+`": {"repo": "tinfoilsh/test", "hosts": ["`+host+`"]}}`), nil
+	})
+	tr, err := NewTransport(Config{ModelPins: map[string]ModelPin{sealTestModel: {Repo: "tinfoilsh/test"}}, BaseURL: "https://gateway.example/"})
+	require.NoError(t, err)
+	tr.build = sealTestTransport(func(string) (http.RoundTripper, error) {
+		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			resp := newResponse(http.StatusNoContent, "")
+			resp.Header.Set(sealHeader, req.Header.Get(sealHeader))
+			return resp, nil
+		}), nil
+	}).build
+	sealedTo := func(authorization string) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", nil)
+		require.NoError(t, err)
+		req.Header.Set(modelHeader, sealTestModel)
+		req.Header.Set("Authorization", authorization)
+		resp, err := tr.RoundTrip(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		return resp.Header.Get(sealHeader)
+	}
+
+	_, err = tr.Models(context.Background())
+	require.NoError(t, err)
+	require.Equal(t, map[string]int{"": 1}, fetches, "without a request there is no caller to ask for")
+	for range 2 {
+		require.Equal(t, "own.example", sealedTo(reserving), "a caller with replicas of its own is sealed to them")
+		require.Equal(t, "shared.example", sealedTo(other))
+	}
+	require.Equal(t, map[string]int{"": 1, reserving: 1, other: 1}, fetches, "each credential's catalog is fetched once and kept")
+}
+
+func TestAFullTableOfCallerCatalogsForgetsOneForANewCredential(t *testing.T) {
+	fetches := 0
+	catalogs := &callerCatalogs{fetch: func(context.Context, string) (Catalog, error) {
+		fetches++
+		return Catalog{}, nil
+	}}
+	get := func(credential int) {
+		_, err := catalogs.get(context.Background(), strconv.Itoa(credential))
+		require.NoError(t, err)
+	}
+	for credential := range maxCallerCatalogs {
+		get(credential)
+	}
+	get(0)
+	require.Equal(t, maxCallerCatalogs, fetches, "a kept catalog is not fetched again")
+	get(maxCallerCatalogs)
+	require.Equal(t, maxCallerCatalogs+1, fetches)
+	require.Len(t, catalogs.caches, maxCallerCatalogs, "a new credential takes the place of one other, not of all")
+	require.Contains(t, catalogs.caches, strconv.Itoa(maxCallerCatalogs))
 }
 
 // The catalog fetch, alone or a gateway's, isn't pinned, so it keeps Go's
