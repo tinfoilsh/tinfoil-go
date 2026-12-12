@@ -65,6 +65,16 @@ func newReverifyGateway() *reverifyGateway {
 	return g
 }
 
+// ensureVerified is EnsureVerified, followed by the background verification
+// of the other replica that it starts.
+func (g *reverifyGateway) ensureVerified(t *testing.T) *verify.VerificationReport {
+	t.Helper()
+	verified, err := g.EnsureVerified(context.Background(), sealTestModel)
+	require.NoError(t, err)
+	synctest.Wait()
+	return verified
+}
+
 func (g *reverifyGateway) fetchesOf(host string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -92,21 +102,20 @@ func tag(r *verify.VerificationReport) string {
 func TestGatewayReverifyVerifiesTheReplicaInUseAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newReverifyGateway()
-		ensured, err := g.EnsureVerified(context.Background(), sealTestModel)
-		require.NoError(t, err)
+		ensured := g.ensureVerified(t)
 		require.Equal(t, g.first+"#1", tag(ensured))
 
 		reverified, err := g.Reverify(context.Background(), sealTestModel)
 		require.NoError(t, err)
 		require.Equal(t, g.first+"#2", tag(reverified), "the valid verification is verified again")
-		require.Zero(t, g.fetchesOf(g.second), "no other replica is verified")
+		require.Equal(t, 1, g.fetchesOf(g.second), "no other replica is verified again")
 
 		e := g.entry(t, g.first)
 		require.Equal(t, reverified, e.Current)
 		requireReportHost(t, g.first, e.Current)
 		require.Equal(t, reverified, e.LastAttempt.Report)
 		require.NoError(t, e.LastAttempt.Err)
-		require.Len(t, g.Replicas(), 1)
+		require.Len(t, g.Replicas(), 2)
 
 		again, err := g.EnsureVerified(context.Background(), sealTestModel)
 		require.NoError(t, err)
@@ -119,8 +128,7 @@ func TestGatewayReverifyVerifiesTheReplicaInUseAgain(t *testing.T) {
 func TestGatewayReverifyReportsAFailureThatKeepsTheVerification(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newReverifyGateway()
-		ensured, err := g.EnsureVerified(context.Background(), sealTestModel)
-		require.NoError(t, err)
+		ensured := g.ensureVerified(t)
 		unreachable := errs.Network(errors.New("attestation source unavailable"))
 		g.fail = func(host string, n int) error {
 			if host == g.first && n > 1 {
@@ -129,9 +137,9 @@ func TestGatewayReverifyReportsAFailureThatKeepsTheVerification(t *testing.T) {
 			return nil
 		}
 
-		_, err = g.Reverify(context.Background(), sealTestModel)
+		_, err := g.Reverify(context.Background(), sealTestModel)
 		require.ErrorIs(t, err, errs.ErrNetwork)
-		require.Zero(t, g.fetchesOf(g.second), "the next replica is not tried")
+		require.Equal(t, 1, g.fetchesOf(g.second), "the next replica is not tried")
 
 		e := g.entry(t, g.first)
 		require.Equal(t, ensured, e.Current, "the replica's verification is still current")
@@ -149,8 +157,7 @@ func TestGatewayReverifyReportsAFailureThatKeepsTheVerification(t *testing.T) {
 func TestGatewayReverifyMovesOnAfterADiscard(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newReverifyGateway()
-		_, err := g.EnsureVerified(context.Background(), sealTestModel)
-		require.NoError(t, err)
+		g.ensureVerified(t)
 		g.fail = func(host string, n int) error {
 			if host == g.first && n > 1 {
 				return errs.Attestation(errors.New("the document fails verification"))
@@ -160,7 +167,7 @@ func TestGatewayReverifyMovesOnAfterADiscard(t *testing.T) {
 
 		reverified, err := g.Reverify(context.Background(), sealTestModel)
 		require.NoError(t, err)
-		require.Equal(t, g.second+"#1", tag(reverified))
+		require.Equal(t, g.second+"#2", tag(reverified))
 
 		discarded := g.entry(t, g.first)
 		require.Nil(t, discarded.Current, "the failure discarded the replica's verification")

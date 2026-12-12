@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/cachesecret"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
@@ -40,6 +41,9 @@ const (
 	maxSealRedirects     = 3
 	maxRerouted          = 1024
 	maxMultipartBodySize = 64 << 20
+	// maxVerifyAhead bounds the replicas that a client verifies at a time in
+	// the background.
+	maxVerifyAhead = 4
 
 	// Derived client-side: no router sits between a gateway client and the engine.
 	cacheSaltField = "cache_salt"
@@ -230,6 +234,10 @@ type Transport struct {
 	enclaves sync.Map // replica to *verifiedReplicaTransport
 	mu       sync.Mutex
 	rerouted map[string]string // cache prefix to host
+	// queued are the replicas that wait for a background verification, and
+	// verifying counts the goroutines that run them. mu guards both.
+	queued    []*verifiedReplicaTransport
+	verifying int
 }
 
 func (t *Transport) enclave(r replica) (*verifiedReplicaTransport, error) {
@@ -343,7 +351,8 @@ func (t *Transport) Models(ctx context.Context) ([]string, error) {
 // EnsureVerified returns the report of a valid verification of a replica
 // serving model. It tries replicas in a fixed order for the model, so
 // repeated calls verify the same replica while it stays valid, and stops once
-// ctx is done.
+// ctx is done. It then verifies the model's other replicas in the background,
+// so that a request need not wait for the one that it picks.
 func (t *Transport) EnsureVerified(ctx context.Context, model string) (*verify.VerificationReport, error) {
 	return t.verifyModel(ctx, model, false)
 }
@@ -367,7 +376,9 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 	if err != nil {
 		return nil, err
 	}
-	for _, r.host = range rank(hosts, model, "") {
+	order := rank(hosts, model, "")
+	for i, host := range order {
+		r.host = host
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
@@ -378,6 +389,7 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 		var verified *verify.VerificationReport
 		if !force {
 			if verified, err = rt.ensureVerified(ctx); err == nil {
+				t.verifyAhead(order[i+1:], r, false)
 				return verified, nil
 			}
 			continue
@@ -398,6 +410,9 @@ type verifiedReplicaTransport struct {
 	ensureVerified      func(context.Context) (*verify.VerificationReport, error)
 	reverify            func(context.Context) (*verify.VerificationReport, error)
 	models              sync.Map
+	// ahead is set while the replica waits for or runs a background
+	// verification.
+	ahead atomic.Bool
 }
 
 // newReplicaTransport sends a replica's requests through rt, and verifies
@@ -437,6 +452,66 @@ func (t *Transport) remember(prefix, host string) {
 		t.rerouted = map[string]string{}
 	}
 	t.rerouted[prefix] = host
+}
+
+// verifiedFirst moves the first replica of r in order that holds a valid
+// verification to the front, and returns the replicas that it passes over.
+func (t *Transport) verifiedFirst(order []string, r replica) (_, passed []string) {
+	i := slices.IndexFunc(order, func(host string) bool {
+		r.host = host
+		rt, ok := t.enclaves.Load(r)
+		return ok && rt.(*verifiedReplicaTransport).currentVerification() != nil
+	})
+	if i <= 0 {
+		return order, nil
+	}
+	return slices.Concat(order[i:], order[:i]), order[:i]
+}
+
+// verifyAhead verifies in the background the replicas of r at hosts that hold
+// no valid verification, at most maxVerifyAhead at a time. Unless retry is
+// set, a replica whose last attempt failed is left to the callers that wait
+// for it.
+func (t *Transport) verifyAhead(hosts []string, r replica, retry bool) {
+	var queue []*verifiedReplicaTransport
+	for _, r.host = range hosts {
+		rt, err := t.enclave(r)
+		if err != nil || rt.currentVerification() != nil {
+			continue
+		}
+		if _, failed := rt.lastVerification(); (retry || failed == nil) && rt.ahead.CompareAndSwap(false, true) {
+			queue = append(queue, rt)
+		}
+	}
+	if len(queue) == 0 {
+		return
+	}
+	t.mu.Lock()
+	t.queued = append(t.queued, queue...)
+	start := min(len(t.queued), maxVerifyAhead-t.verifying)
+	t.verifying += start
+	t.mu.Unlock()
+	for range start {
+		go t.verifyQueued()
+	}
+}
+
+// verifyQueued verifies the queued replicas until none is left.
+func (t *Transport) verifyQueued() {
+	for {
+		t.mu.Lock()
+		if len(t.queued) == 0 {
+			t.verifying--
+			t.mu.Unlock()
+			return
+		}
+		rt := t.queued[0]
+		t.queued = t.queued[1:]
+		t.mu.Unlock()
+		// No caller's context applies; the verification bounds itself.
+		_, _ = rt.ensureVerified(context.Background())
+		rt.ahead.Store(false)
+	}
 }
 
 // rank orders hosts by rendezvous score for a cache prefix, or randomly without one.
@@ -484,7 +559,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	replayable := !hasBody || req.GetBody != nil
 	var rt *verifiedReplicaTransport
 	prefix := req.Header.Get(cachePrefixHeader)
-	for _, r.host = range rank(hosts, prefix, t.reroutedHost(prefix)) {
+	order := rank(hosts, prefix, t.reroutedHost(prefix))
+	var passed []string
+	if prefix == "" {
+		// Without affinity to keep, the request waits for no verification
+		// while a replica holds a valid one.
+		order, passed = t.verifiedFirst(order, r)
+	}
+	for _, r.host = range order {
 		if rt, _, err = t.verified(req.Context(), r); err == nil {
 			break
 		}
@@ -492,6 +574,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		closeRequestBody(req)
 		return nil, err
+	}
+	if prefix == "" {
+		// Only a request that passes a failed replica over retries it.
+		t.verifyAhead(passed, r, true)
+		t.verifyAhead(order[slices.Index(order, r.host)+1:], r, false)
 	}
 	for redirects := 0; ; redirects++ {
 		out := req.Clone(req.Context())

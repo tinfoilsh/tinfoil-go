@@ -206,7 +206,10 @@ func (c *GatewayHTTPClient) Models(ctx context.Context) ([]string, error) {
 
 // EnsureVerified returns the report of a verification that is valid now of
 // a replica serving model, verifying replicas only if needed. The report is a
-// copy for the caller to keep.
+// copy for the caller to keep. It returns once one replica is verified, and
+// the model's other replicas are then verified in the background, so that a
+// request for model need not wait for the verification of the replica that it
+// picks. A replica whose last attempt failed is not tried again that way.
 func (c *GatewayHTTPClient) EnsureVerified(ctx context.Context, model string) (*verify.VerificationReport, error) {
 	return c.transport.EnsureVerified(ctx, model)
 }
