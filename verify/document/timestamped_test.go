@@ -13,8 +13,8 @@ import (
 
 var testIssuedAt = time.Date(2026, 12, 12, 1, 2, 3, 999, time.UTC)
 
-// buildTimestamped builds a document issued at testIssuedAt and returns it
-// with the REPORT_DATA its quote signed.
+// buildTimestamped returns a document issued at testIssuedAt and the
+// REPORT_DATA its quote signed.
 func buildTimestamped(t *testing.T) ([]byte, [64]byte) {
 	t.Helper()
 	var signed [64]byte
@@ -51,8 +51,7 @@ func TestTimestampedDocumentRoundTrip(t *testing.T) {
 
 func TestNonceAndTimestampedDocumentsDoNotPassForEachOther(t *testing.T) {
 	timestamped, signedTimestamped := buildTimestamped(t)
-	// What an attester returns to a caller whose nonce is the bytes that
-	// stand for the time in the timestamped document.
+	// A nonce document for the very bytes that stand for the time.
 	nonce := TimestampNonce(testIssuedAt)
 	var signedChallenged [64]byte
 	challenged, err := Build(BuildInput{Nonce: nonce, CryptoMaterial: testCryptoMaterial()},

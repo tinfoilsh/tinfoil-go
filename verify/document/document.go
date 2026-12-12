@@ -35,10 +35,8 @@ import (
 // Endorsed-section hashes are computed over the exact base64-decoded section
 // bytes; verifiers must never re-serialize them.
 //
-// A timestamped document answers no nonce. Its challenge carries issued_at,
-// the attester's time in seconds since the Unix epoch, and REPORT_DATA is
-// derived as above with ReportDataV2Algorithm in place of
-// ReportDataV1Algorithm and TimestampNonce(issued_at) in place of the nonce.
+// A timestamped document carries challenge.issued_at in place of a nonce:
+// REPORT_DATA uses ReportDataV2Algorithm and TimestampNonce(issued_at).
 
 // Format registry (v3).
 const (
@@ -47,8 +45,7 @@ const (
 
 	// ReportDataV1Algorithm identifies the REPORT_DATA derivation above.
 	ReportDataV1Algorithm = "https://tinfoil.sh/report-data/v1"
-	// ReportDataV2Algorithm identifies the REPORT_DATA derivation of a
-	// timestamped document.
+	// ReportDataV2Algorithm is the derivation of a timestamped document.
 	ReportDataV2Algorithm = "https://tinfoil.sh/report-data/v2"
 
 	// CryptoMaterialV1Format is the crypto_material section envelope.
@@ -165,8 +162,8 @@ func (e CPUEvidence) Clone() CPUEvidence {
 	return CPUEvidence{Format: e.Format, Report: slices.Clone(e.Report)}
 }
 
-// challenge binds the document to a verifier-chosen nonce or, in a
-// timestamped document, to the attester's time.
+// challenge binds the document to a verifier-chosen nonce or to the
+// attester's time.
 type challenge struct {
 	Nonce               string `json:"nonce,omitempty"`
 	IssuedAt            *int64 `json:"issued_at,omitzero"`
@@ -361,10 +358,8 @@ func computeReportData(algorithm string, nonce, cryptoMaterialHash, deviceEviden
 	return out, nil
 }
 
-// TimestampNonce returns the 32 bytes that stand where the nonce would in a
-// document issued at issuedAt: 24 zero bytes, then the time in seconds since
-// the Unix epoch, big-endian. The attester collects its device evidence
-// under them.
+// TimestampNonce returns issuedAt as the 32 bytes that take the nonce's
+// place: Unix seconds, big-endian, zero-padded on the left.
 func TimestampNonce(issuedAt time.Time) []byte {
 	nonce := make([]byte, NonceSize)
 	binary.BigEndian.PutUint64(nonce[NonceSize-8:], uint64(issuedAt.Unix()))
@@ -407,10 +402,8 @@ func Parse(docBytes, expectedNonce []byte) (*Document, error) {
 	return doc, nil
 }
 
-// ParseTimestamped is Parse for a timestamped document: it checks the
-// bindings against the time the document carries, which IssuedAt returns.
-// Whether that time is recent enough is for the caller to judge, once the
-// quote proves the hardware bound the REPORT_DATA.
+// ParseTimestamped is Parse for a timestamped document. It does not judge
+// whether the time, which IssuedAt returns, is recent enough.
 func ParseTimestamped(docBytes []byte) (*Document, error) {
 	doc, err := decode(docBytes)
 	if err != nil {

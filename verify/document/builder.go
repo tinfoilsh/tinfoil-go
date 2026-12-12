@@ -16,10 +16,8 @@ import (
 type BuildInput struct {
 	// Nonce is the verifier's challenge, NonceSize bytes.
 	Nonce []byte
-	// IssuedAt, when set, makes a timestamped document: it binds the
-	// attester's time, to the second, where the nonce would be. Nonce is
-	// then empty, and the device evidence is the one collected under
-	// TimestampNonce(IssuedAt).
+	// IssuedAt, when set, takes the place of Nonce: the document is
+	// timestamped.
 	IssuedAt time.Time
 	// CryptoMaterial and DeviceEvidence are the endorsed sections, hash-bound
 	// into the quote's REPORT_DATA. A nil slice endorses no items.
@@ -105,7 +103,7 @@ type endorsed struct {
 }
 
 // endorse serializes each endorsed section once, holds it to Parse's rules,
-// and derives the REPORT_DATA the sections bind for nonce under algorithm.
+// and derives the REPORT_DATA the sections bind for nonce.
 func endorse(algorithm string, nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
 	if len(nonce) != NonceSize {
 		return nil, fmt.Errorf("nonce must be %d bytes, got %d", NonceSize, len(nonce))
@@ -138,8 +136,7 @@ func endorse(algorithm string, nonce []byte, cryptoMaterial []CryptoMaterialItem
 	return e, nil
 }
 
-// assemble serializes the complete document around bound, the challenge
-// without its REPORT_DATA.
+// assemble serializes the complete document.
 func (e *endorsed) assemble(bound challenge, format string, report []byte, entries []collateral.Entry, collateralFormat string) ([]byte, error) {
 	// Preserve the wire shape accepted by legacy v3 verifiers.
 	if collateralFormat == collateral.FormatV2 {
