@@ -8,12 +8,14 @@ package document
 import (
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/canonical"
 	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
@@ -32,6 +34,10 @@ import (
 //
 // Endorsed-section hashes are computed over the exact base64-decoded section
 // bytes; verifiers must never re-serialize them.
+//
+// A timestamped document carries challenge.issued_at, 8 bytes of hex, in
+// place of a nonce: REPORT_DATA uses ReportDataV2Algorithm and
+// TimestampNonce(issued_at).
 
 // Format registry (v3).
 const (
@@ -40,6 +46,8 @@ const (
 
 	// ReportDataV1Algorithm identifies the REPORT_DATA derivation above.
 	ReportDataV1Algorithm = "https://tinfoil.sh/report-data/v1"
+	// ReportDataV2Algorithm is the derivation of a timestamped document.
+	ReportDataV2Algorithm = "https://tinfoil.sh/report-data/v2"
 
 	// CryptoMaterialV1Format is the crypto_material section envelope.
 	CryptoMaterialV1Format = "https://tinfoil.sh/crypto-material/v1"
@@ -96,6 +104,14 @@ const (
 // NonceSize is the required challenge nonce size in bytes.
 const NonceSize = 32
 
+// issuedAtSize is the size of challenge.issued_at in bytes, and maxIssuedAt
+// the latest time it may hold: the last second of year 9999, which every
+// date type and RFC 3339 can express.
+const (
+	issuedAtSize = 8
+	maxIssuedAt  = 253402300799
+)
+
 // ErrInvalidInput marks a mistake in the caller's input to Parse or Build: a
 // nonce of the wrong length, or a BuildInput that Parse would reject. A
 // document that fails to parse, and a quote generator that fails, are not
@@ -140,6 +156,7 @@ type Document struct {
 	// tells a parsed document from one that was never checked.
 	bound      bool
 	reportData [64]byte
+	issuedAt   time.Time
 }
 
 // CPUEvidence is a document's decoded hardware evidence.
@@ -155,19 +172,39 @@ func (e CPUEvidence) Clone() CPUEvidence {
 	return CPUEvidence{Format: e.Format, Report: slices.Clone(e.Report)}
 }
 
-// challenge binds the document to a verifier-chosen nonce.
+// challenge binds the document to a verifier-chosen nonce or to the
+// attester's time.
 type challenge struct {
-	Nonce               string `json:"nonce"`
+	Nonce               string `json:"nonce,omitempty"`
+	IssuedAt            string `json:"issued_at,omitempty"`
 	ReportData          string `json:"report_data"`
 	ReportDataAlgorithm string `json:"report_data_algorithm"`
 }
 
-func (c *challenge) parse() error {
-	if c.ReportDataAlgorithm != ReportDataV1Algorithm {
+// parse checks the challenge. hasNonce and hasIssuedAt say which of the two
+// members the document carries: one that is null or empty is carried.
+func (c *challenge) parse(hasNonce, hasIssuedAt bool) error {
+	switch c.ReportDataAlgorithm {
+	case ReportDataV1Algorithm:
+		if hasIssuedAt {
+			return fmt.Errorf("challenge.issued_at needs challenge.report_data_algorithm %q", ReportDataV2Algorithm)
+		}
+		if _, err := canonical.DecodeLowerHex("challenge.nonce", c.Nonce, NonceSize); err != nil {
+			return err
+		}
+	case ReportDataV2Algorithm:
+		if hasNonce {
+			return fmt.Errorf("challenge.report_data_algorithm %q takes no challenge.nonce", ReportDataV2Algorithm)
+		}
+		issuedAt, err := canonical.DecodeLowerHex("challenge.issued_at", c.IssuedAt, issuedAtSize)
+		if err != nil {
+			return err
+		}
+		if binary.BigEndian.Uint64(issuedAt) > maxIssuedAt {
+			return fmt.Errorf("challenge.issued_at is out of range")
+		}
+	default:
 		return fmt.Errorf("unsupported challenge.report_data_algorithm %q", c.ReportDataAlgorithm)
-	}
-	if _, err := canonical.DecodeLowerHex("challenge.nonce", c.Nonce, NonceSize); err != nil {
-		return err
 	}
 	if _, err := canonical.DecodeLowerHex("challenge.report_data", c.ReportData, 64); err != nil {
 		return err
@@ -322,18 +359,30 @@ func parseDeviceEvidence(encoded string) (*deviceEvidenceSection, []byte, error)
 // URI (domain-separation label) followed by the three fixed-length 32-byte
 // inputs in order.
 func ComputeReportData(nonce, cryptoMaterialHash, deviceEvidenceHash []byte) ([64]byte, error) {
+	return computeReportData(ReportDataV1Algorithm, nonce, cryptoMaterialHash, deviceEvidenceHash)
+}
+
+func computeReportData(algorithm string, nonce, cryptoMaterialHash, deviceEvidenceHash []byte) ([64]byte, error) {
 	var out [64]byte
 	if len(nonce) != 32 || len(cryptoMaterialHash) != 32 || len(deviceEvidenceHash) != 32 {
 		return out, fmt.Errorf("report data inputs must be 32 bytes each (got %d, %d, %d)",
 			len(nonce), len(cryptoMaterialHash), len(deviceEvidenceHash))
 	}
 	h := sha256.New()
-	h.Write([]byte(ReportDataV1Algorithm))
+	h.Write([]byte(algorithm))
 	h.Write(nonce)
 	h.Write(cryptoMaterialHash)
 	h.Write(deviceEvidenceHash)
 	copy(out[:32], h.Sum(nil))
 	return out, nil
+}
+
+// TimestampNonce returns issuedAt as the 32 bytes that take the nonce's
+// place: Unix seconds, big-endian, zero-padded on the left.
+func TimestampNonce(issuedAt time.Time) []byte {
+	nonce := make([]byte, NonceSize)
+	binary.BigEndian.PutUint64(nonce[NonceSize-issuedAtSize:], uint64(issuedAt.Unix()))
+	return nonce
 }
 
 // RandomNonce generates a cryptographically random 32-byte challenge nonce.
@@ -363,10 +412,40 @@ func Parse(docBytes, expectedNonce []byte) (*Document, error) {
 	if err != nil {
 		return nil, err
 	}
+	if doc.challenge.IssuedAt != "" {
+		return nil, fmt.Errorf("a timestamped document answers no nonce")
+	}
 	if err := doc.bind(expectedNonce); err != nil {
 		return nil, err
 	}
 	return doc, nil
+}
+
+// ParseTimestamped is Parse for a timestamped document. It does not judge
+// whether the time, which IssuedAt returns, is recent enough.
+func ParseTimestamped(docBytes []byte) (*Document, error) {
+	doc, err := decode(docBytes)
+	if err != nil {
+		return nil, err
+	}
+	if doc.challenge.IssuedAt == "" {
+		return nil, fmt.Errorf("document carries no challenge.issued_at")
+	}
+	// parse checked the hex and the range.
+	issuedAt, _ := hex.DecodeString(doc.challenge.IssuedAt)
+	doc.issuedAt = time.Unix(int64(binary.BigEndian.Uint64(issuedAt)), 0).UTC()
+	if err := doc.bind(TimestampNonce(doc.issuedAt)); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// IssuedAt returns the time a document from ParseTimestamped carries.
+func (d *Document) IssuedAt() (issuedAt time.Time, ok bool) {
+	if d == nil || !d.bound || d.challenge.IssuedAt == "" {
+		return time.Time{}, false
+	}
+	return d.issuedAt, true
 }
 
 // decode applies the structural rules alone and decodes every field once:
@@ -382,7 +461,15 @@ func decode(docBytes []byte) (*Document, error) {
 		return nil, fmt.Errorf("unsupported document format %q", raw.Format)
 	}
 
-	if err := raw.Challenge.parse(); err != nil {
+	var carried struct {
+		Challenge map[string]jsontext.Value `json:"challenge"`
+	}
+	if err := json.Unmarshal(docBytes, &carried); err != nil {
+		return nil, fmt.Errorf("parsing attestation document: %w", err)
+	}
+	_, hasNonce := carried.Challenge["nonce"]
+	_, hasIssuedAt := carried.Challenge["issued_at"]
+	if err := raw.Challenge.parse(hasNonce, hasIssuedAt); err != nil {
 		return nil, err
 	}
 
@@ -515,7 +602,7 @@ func (d *Document) ExpectedReportData() (reportData [64]byte, ok bool) {
 // bind checks the challenge bindings of a decoded document against the
 // caller's nonce and records the recomputed REPORT_DATA.
 func (d *Document) bind(expectedNonce []byte) error {
-	if d.challenge.Nonce != hex.EncodeToString(expectedNonce) {
+	if d.challenge.IssuedAt == "" && d.challenge.Nonce != hex.EncodeToString(expectedNonce) {
 		return fmt.Errorf("challenge nonce does not match the expected nonce")
 	}
 
@@ -528,7 +615,7 @@ func (d *Document) bind(expectedNonce []byte) error {
 		return fmt.Errorf("device_evidence hash does not match cpu_evidence.endorsed.device_evidence_hash")
 	}
 
-	reportData, err := ComputeReportData(expectedNonce, cryptoHash[:], deviceHash[:])
+	reportData, err := computeReportData(d.challenge.ReportDataAlgorithm, expectedNonce, cryptoHash[:], deviceHash[:])
 	if err != nil {
 		return err
 	}
