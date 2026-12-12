@@ -16,8 +16,8 @@ import (
 )
 
 // TestGatewayEndpointsJoinUnderItsURL runs a gateway client against a fake
-// gateway that records what it is sent: the catalog fetch, the attestation
-// relay and the OpenAI request all join under the gateway's URL, as under an
+// gateway that records what it is sent: the model list fetch, the request
+// for a replica and the OpenAI request all join under the gateway's URL, as under an
 // EHBP ProxyURL, whether or not it has a path and ends with a slash.
 func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 	original := http.DefaultTransport

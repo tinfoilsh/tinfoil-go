@@ -170,7 +170,8 @@ type Config struct {
 	// Catalog is read on every request, and the transport picks each
 	// request's replica among its hosts. With nil the gateway picks: the
 	// transport asks it for a replica when it knows none for a request, and
-	// reads its model list in place of a catalog.
+	// in place of a catalog fetches the gateway's model list on first use
+	// and refreshes it every catalogRefreshInterval.
 	Catalog func() Catalog
 	// ModelPins names the models that are served from a pinned project or
 	// repository.
@@ -372,14 +373,27 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 	if t.routes != nil {
 		// No request, so no caller: a replica that the gateway gives a
 		// caller without a credential.
-		_, rt, err := t.candidate(ctx, caller{model: model}, "")
-		if err != nil {
-			return nil, err
+		c := caller{model: model}
+		var verified *verify.VerificationReport
+		var err error
+		for range maxPickAttempts {
+			var r replica
+			var rt *verifiedReplicaTransport
+			if r, rt, err = t.candidate(ctx, c, ""); err != nil {
+				return nil, err
+			}
+			if !force {
+				return rt.ensureVerified(ctx)
+			}
+			// As with a catalog: a failure that keeps a valid verification
+			// is the outcome, and one that discards it moves on to another
+			// replica.
+			if verified, err = rt.reverify(ctx); err == nil || rt.currentVerification() != nil || ctx.Err() != nil {
+				return verified, err
+			}
+			t.routes.forget(c, r)
 		}
-		if force {
-			return rt.reverify(ctx)
-		}
-		return rt.ensureVerified(ctx)
+		return nil, err
 	}
 	catalog, err := t.catalog(ctx)
 	if err != nil {

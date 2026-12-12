@@ -20,7 +20,8 @@ type GatewayOptions struct {
 	// ModelPins pins models to config registry projects, or to repositories
 	// (deprecated). A model without a pin is served
 	// only from the tinfoil-inference config registry project that the
-	// gateway names for it, which its replicas are verified against; a
+	// gateway, or the Catalog, names for it, which its replicas are verified
+	// against; a
 	// request for any other model fails with ErrConfiguration without
 	// contacting a replica.
 	ModelPins map[string]ModelPin
@@ -80,7 +81,7 @@ type ModelPin struct {
 	// as a ProjectPin without RegistryIDs is: a replica that attests through a
 	// GitHub repository of the same name doesn't satisfy it. A request fails
 	// with ErrAttestation, before anything is sealed or verified, when the
-	// gateway names another project for the model.
+	// gateway, or the Catalog, names another project for the model.
 	Project string
 	// Repo is a GitHub repository, tinfoilsh/name[@tag][@sha256:digest],
 	// which replicas are verified against as a RepoPin is: a replica that

@@ -175,6 +175,28 @@ func TestAKnownReplicaThatNoLongerVerifiesIsReplaced(t *testing.T) {
 	})
 }
 
+func TestReverifyMovesOnFromAReplicaThatLosesItsVerification(t *testing.T) {
+	g := newRoutedGateway("first", "second")
+	report, err := g.EnsureVerified(context.Background(), sealTestModel)
+	require.NoError(t, err)
+	require.Equal(t, "first", report.VerifiedFacts.CodeTag())
+
+	g.mu.Lock()
+	g.broken["first"] = true
+	g.mu.Unlock()
+	report, err = g.Reverify(context.Background(), sealTestModel)
+	require.NoError(t, err, "a replica whose verification an attestation failure discards is given up for another")
+	require.Equal(t, "second", report.VerifiedFacts.CodeTag())
+	require.Len(t, g.picks, 2, "the gateway is asked for the other replica")
+
+	g.mu.Lock()
+	g.broken["second"] = true
+	g.answers = []string{"second"}
+	g.mu.Unlock()
+	_, err = g.Reverify(context.Background(), sealTestModel)
+	require.ErrorIs(t, err, errs.ErrAttestation, "with no replica that verifies the failure is the outcome")
+}
+
 func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
@@ -240,6 +262,10 @@ func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	require.NotContains(t, known, replica{host: "r"}, "a full list gives up its oldest replica")
 	rs.forget(c, replica{host: "rr"})
 	require.NotContains(t, rs.of(c), replica{host: "rr"})
+	only := caller{model: "one"}
+	rs.learn(only, replica{host: "r"})
+	rs.forget(only, replica{host: "r"})
+	require.NotContains(t, rs.known, only, "a caller without a replica left takes no place in the table")
 
 	for i := range maxCallers {
 		rs.learn(caller{model: "m", authorization: strings.Repeat("k", i+1)}, replica{host: "r"})

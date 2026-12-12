@@ -98,7 +98,12 @@ func (rs *routes) learn(c caller, r replica) {
 func (rs *routes) forget(c caller, r replica) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rs.known[c] = slices.DeleteFunc(slices.Clone(rs.known[c]), func(known replica) bool { return known == r })
+	rest := slices.DeleteFunc(slices.Clone(rs.known[c]), func(known replica) bool { return known == r })
+	if len(rest) == 0 {
+		delete(rs.known, c)
+		return
+	}
+	rs.known[c] = rest
 }
 
 // fetchReplica asks the gateway at baseURL for a replica for c's request with
