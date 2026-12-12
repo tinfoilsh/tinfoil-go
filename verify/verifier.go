@@ -46,6 +46,7 @@ type Verifier struct {
 	embedded        embeddedReferences
 	pinnedRegisters measurement.Expected
 	freshnessMaxAge time.Duration
+	requireTinfoil  bool
 
 	configAuthorizer func(collateral.ConfigEndorsement) error
 
@@ -311,6 +312,9 @@ func (v *Verifier) verifyV3(docBytes, nonce []byte, pin Pin, now time.Time, step
 	authenticated, err := quote.Authenticate(doc.CPUEvidence(), doc.CPUEndorsements(), now, v.quoteOptions())
 	if err != nil {
 		return nil, LayerQuote, err
+	}
+	if v.requireTinfoil && authenticated.Platform() == policy.PlatformTDX && !authenticated.TinfoilQuoted() {
+		return nil, LayerQuote, fmt.Errorf("no tinfoil-tdx-quote endorsement collateral for the cpu")
 	}
 	steps.passed(LayerQuote)
 	steps.measured.CPU = &CPUEvidence{Measurement: authenticated.Measurement}

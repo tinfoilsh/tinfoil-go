@@ -27,6 +27,13 @@ const (
 	// IntelPCSV1Format carries captured Intel PCS responses (TCB info, QE
 	// identity, CRLs) for offline TDX quote verification.
 	IntelPCSV1Format = "https://tinfoil.sh/collateral/intel-pcs/v1"
+	// TinfoilTDXQuoteV1Format carries a second signature over the TDX quote
+	// body, made with ML-DSA-87 by a quoting enclave on the same machine, and
+	// Tinfoil's endorsement of that enclave's key.
+	TinfoilTDXQuoteV1Format = "https://tinfoil.sh/collateral/tinfoil-tdx-quote/v1"
+	// TinfoilTDXRevocationsV1Format carries Tinfoil's signed list of quoting
+	// enclave keys whose endorsement was withdrawn.
+	TinfoilTDXRevocationsV1Format = "https://tinfoil.sh/collateral/tinfoil-tdx-revocations/v1"
 	// NvidiaGPUV1Format carries NVIDIA cert chains / RIM material.
 	NvidiaGPUV1Format = "https://tinfoil.sh/collateral/nvidia-gpu/v1"
 	// SigstoreCodeV1Format carries the code-provenance Sigstore bundle
@@ -181,6 +188,22 @@ func Decode(entries []Entry) (Set, error) {
 			if cpu && set.CPU.IntelPCS == nil {
 				set.CPU.IntelPCS = v
 			}
+		case entry.Role == RoleEndorsement && entry.Format == TinfoilTDXQuoteV1Format:
+			v, err := decodeTinfoilTDXQuote(entry)
+			if err != nil {
+				return set, err
+			}
+			if cpu && set.CPU.TinfoilTDXQuote == nil {
+				set.CPU.TinfoilTDXQuote = v
+			}
+		case entry.Role == RoleEndorsement && entry.Format == TinfoilTDXRevocationsV1Format:
+			v, err := decodeTinfoilTDXRevocations(entry)
+			if err != nil {
+				return set, err
+			}
+			if cpu && set.CPU.TinfoilTDXRevocations == nil {
+				set.CPU.TinfoilTDXRevocations = v
+			}
 		case entry.Role == RoleReferenceValues && entry.Format == SigstoreCodeV1Format:
 			v, err := decodeSigstoreRef(entry)
 			if err != nil {
@@ -258,9 +281,18 @@ type CPUEndorsements struct {
 	AMDVCEK  *AMDVCEK
 	AMDCRL   *AMDCRL
 	IntelPCS *IntelPCS
+	// TinfoilTDXQuote and TinfoilTDXRevocations are optional for TDX evidence.
+	TinfoilTDXQuote       *TinfoilTDXQuote
+	TinfoilTDXRevocations *TinfoilTDXRevocations
 }
 
 // Clone returns a deep copy of e.
 func (e CPUEndorsements) Clone() CPUEndorsements {
-	return CPUEndorsements{AMDVCEK: e.AMDVCEK.Clone(), AMDCRL: e.AMDCRL.Clone(), IntelPCS: e.IntelPCS.Clone()}
+	return CPUEndorsements{
+		AMDVCEK:               e.AMDVCEK.Clone(),
+		AMDCRL:                e.AMDCRL.Clone(),
+		IntelPCS:              e.IntelPCS.Clone(),
+		TinfoilTDXQuote:       e.TinfoilTDXQuote.Clone(),
+		TinfoilTDXRevocations: e.TinfoilTDXRevocations.Clone(),
+	}
 }

@@ -466,7 +466,11 @@ func (d *Document) CPUEndorsements() collateral.CPUEndorsements {
 	case SEVSNPReportV1Format:
 		en = collateral.CPUEndorsements{AMDVCEK: d.collateral.CPU.AMDVCEK, AMDCRL: d.collateral.CPU.AMDCRL}
 	case TDXQuoteV1Format:
-		en = collateral.CPUEndorsements{IntelPCS: d.collateral.CPU.IntelPCS}
+		en = collateral.CPUEndorsements{
+			IntelPCS:              d.collateral.CPU.IntelPCS,
+			TinfoilTDXQuote:       d.collateral.CPU.TinfoilTDXQuote,
+			TinfoilTDXRevocations: d.collateral.CPU.TinfoilTDXRevocations,
+		}
 	}
 	return en.Clone()
 }
