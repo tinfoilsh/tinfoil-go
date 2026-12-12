@@ -265,9 +265,30 @@ func TestAuthenticateContainersStage(t *testing.T) {
 	}
 }
 
+func TestCheckTimestampedEnvelopeStage(t *testing.T) {
+	quote := func([64]byte) (string, []byte, error) {
+		return document.SEVSNPReportV1Format, []byte("report"), nil
+	}
+	run := func(in document.BuildInput) (Output, int) {
+		t.Helper()
+		doc, err := document.Build(in, quote)
+		require.NoError(t, err)
+		return Run(StageCheckTimestamped, Input{SchemaVersion: SchemaVersion, DocumentB64: base64.StdEncoding.EncodeToString(doc)})
+	}
+
+	out, code := run(document.BuildInput{IssuedAt: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)})
+	require.Equal(t, ExitAccepted, code)
+	require.Equal(t, "2026-12-12T01:02:03Z", out.Outputs.Timestamp)
+
+	out, code = run(document.BuildInput{Nonce: make([]byte, document.NonceSize)})
+	require.Equal(t, ExitRejected, code, "a document that answers a nonce binds no time")
+	require.Equal(t, "ENVELOPE_REJECTED", out.Rejection.Code)
+}
+
 func TestNewStagesAdvertised(t *testing.T) {
 	stages := Capabilities()["v3"].(map[string]any)["stages_supported"].([]string)
 	require.Contains(t, stages, StageAuthenticateApproval)
 	require.Contains(t, stages, StageVerifyTimestamp)
 	require.Contains(t, stages, StageAuthenticateContainers)
+	require.Contains(t, stages, StageCheckTimestamped)
 }

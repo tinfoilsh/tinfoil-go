@@ -53,6 +53,10 @@ const (
 	StageAuthenticateContainers = "v3-authenticate-containers" // container builds the document's config requires
 )
 
+// StageCheckTimestamped is StageCheckEnvelope for a document that binds a
+// time in place of a nonce.
+const StageCheckTimestamped = "v3-check-timestamped-envelope"
+
 // Input is the stdin JSON: a v3 document, the verifier-supplied nonce, the
 // pinned repo and project, and the synthetic roots it was produced under. Empty root fields
 // select the embedded production roots (so real-frozen fixtures need none).
@@ -202,6 +206,13 @@ func Run(stage string, in Input) (Output, int) {
 			return reject(stage, "ENVELOPE_REJECTED")
 		}
 		return Output{Stage: stage, Accepted: true}, ExitAccepted
+	case StageCheckTimestamped:
+		parsed, err := document.ParseTimestamped(doc)
+		if err != nil {
+			return reject(stage, "ENVELOPE_REJECTED")
+		}
+		issuedAt, _ := parsed.IssuedAt()
+		return Output{Stage: stage, Accepted: true, Outputs: &AcceptOutputs{Timestamp: issuedAt.Format(time.RFC3339)}}, ExitAccepted
 	case StageAuthenticateProvenance:
 		parsed, err := document.DangerousTestOnlyDecode(doc)
 		if err != nil {
