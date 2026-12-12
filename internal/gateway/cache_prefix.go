@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"slices"
@@ -26,8 +27,12 @@ const (
 // prefixInput returns the bytes that the cache prefix of a request to path is
 // the HMAC of, and nil for a request that carries no prefix.
 func prefixInput(path string, fields map[string]json.RawMessage) []byte {
+	// Numbers stay as the body writes them, so a prefix does not depend on
+	// how a language prints a float.
 	value := func(name string) (v any) {
-		json.Unmarshal(fields[name], &v)
+		decoder := json.NewDecoder(bytes.NewReader(fields[name]))
+		decoder.UseNumber()
+		decoder.Decode(&v)
 		return v
 	}
 	promptCacheKey, _ := value(promptCacheKeyField).(string)
@@ -121,7 +126,8 @@ func valueLen(v any) (n int) {
 // flattenValue renders a decoded JSON value into at most budget bytes that
 // depend on nothing but the value: object members in the order of their
 // names, and every name and scalar behind its length, so that no boundary
-// can shift. A missing value renders as nothing.
+// can shift. A number is its token in the body. A missing value renders as
+// nothing.
 func flattenValue(v any, budget int) []byte {
 	if budget <= 0 {
 		return nil
@@ -138,8 +144,8 @@ func appendFlattened(buf []byte, v any, budget int) []byte {
 		buf = appendFramed(buf, x, budget)
 	case bool:
 		buf = appendFramed(buf, strconv.FormatBool(x), budget)
-	case float64:
-		buf = appendFramed(buf, strconv.FormatFloat(x, 'g', -1, 64), budget)
+	case json.Number:
+		buf = appendFramed(buf, x.String(), budget)
 	case []any:
 		for _, e := range x {
 			buf = appendFlattened(buf, e, budget)

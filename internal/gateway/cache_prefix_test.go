@@ -112,4 +112,6 @@ func TestCachePrefixVector(t *testing.T) {
 			"\x00\x00\x00\x00",
 		input(`{"prompt_cache_key":"k","tools":[{"strict":true,"name":"f","n":1.5}],"messages":[{"role":"system","content":"sys"}]}`),
 		"object members go by name, and each name and scalar behind its length")
+	require.Contains(t, input(`{"prompt_cache_key":"k","tools":[{"n":1.50e0,"big":12345678901234567890}]}`),
+		"\x00\x00\x00\x03big\x00\x00\x00\x1412345678901234567890\x00\x00\x00\x01n\x00\x00\x00\x061.50e0", "a number is its token in the body")
 }
