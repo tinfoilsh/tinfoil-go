@@ -86,7 +86,7 @@ func TestParseTimestampedRejectsAChangedChallenge(t *testing.T) {
 		"no time":             {func(c *challenge) { c.IssuedAt = "" }, "challenge.issued_at"},
 		"a short time":        {func(c *challenge) { c.IssuedAt = later[2:] }, "challenge.issued_at"},
 		"uppercase hex":       {func(c *challenge) { c.IssuedAt = "000000006B1C9F80" }, "challenge.issued_at"},
-		"a time out of range": {func(c *challenge) { c.IssuedAt = "0020000000000000" }, "out of range"},
+		"a time out of range": {func(c *challenge) { c.IssuedAt = "0000003afff44180" }, "out of range"},
 		"a nonce as well":     {func(c *challenge) { c.Nonce = hex.EncodeToString(testNonce()) }, "no challenge.nonce"},
 		"the nonce algorithm": {func(c *challenge) { c.ReportDataAlgorithm = ReportDataV1Algorithm }, "issued_at needs"},
 	} {
@@ -94,6 +94,23 @@ func TestParseTimestampedRejectsAChangedChallenge(t *testing.T) {
 			_, err := ParseTimestamped(withChallenge(t, docBytes, tc.edit))
 			assert.ErrorContains(t, err, tc.want)
 		})
+	}
+}
+
+func TestANullOrEmptyChallengeMemberIsCarried(t *testing.T) {
+	timestamped, _ := buildTimestamped(t)
+	nonce := testNonce()
+	challenged, err := Build(BuildInput{Nonce: nonce, CryptoMaterial: testCryptoMaterial()},
+		fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), nil))
+	require.NoError(t, err)
+	for _, value := range []string{`null`, `""`} {
+		with := func(docBytes []byte, member string) []byte {
+			return bytes.Replace(docBytes, []byte(`"challenge":{`), []byte(`"challenge":{"`+member+`":`+value+`,`), 1)
+		}
+		_, err := ParseTimestamped(with(timestamped, "nonce"))
+		assert.ErrorContains(t, err, "takes no challenge.nonce", value)
+		_, err = Parse(with(challenged, "issued_at"), nonce)
+		assert.ErrorContains(t, err, "issued_at needs", value)
 	}
 }
 

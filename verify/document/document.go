@@ -105,10 +105,11 @@ const (
 const NonceSize = 32
 
 // issuedAtSize is the size of challenge.issued_at in bytes, and maxIssuedAt
-// the latest time it may hold: the largest integer every SDK represents.
+// the latest time it may hold: the last second of year 9999, which every
+// date type and RFC 3339 can express.
 const (
 	issuedAtSize = 8
-	maxIssuedAt  = 1<<53 - 1
+	maxIssuedAt  = 253402300799
 )
 
 // ErrInvalidInput marks a mistake in the caller's input to Parse or Build: a
@@ -180,17 +181,19 @@ type challenge struct {
 	ReportDataAlgorithm string `json:"report_data_algorithm"`
 }
 
-func (c *challenge) parse() error {
+// parse checks the challenge. hasNonce and hasIssuedAt say which of the two
+// members the document carries: one that is null or empty is carried.
+func (c *challenge) parse(hasNonce, hasIssuedAt bool) error {
 	switch c.ReportDataAlgorithm {
 	case ReportDataV1Algorithm:
-		if c.IssuedAt != "" {
+		if hasIssuedAt {
 			return fmt.Errorf("challenge.issued_at needs challenge.report_data_algorithm %q", ReportDataV2Algorithm)
 		}
 		if _, err := canonical.DecodeLowerHex("challenge.nonce", c.Nonce, NonceSize); err != nil {
 			return err
 		}
 	case ReportDataV2Algorithm:
-		if c.Nonce != "" {
+		if hasNonce {
 			return fmt.Errorf("challenge.report_data_algorithm %q takes no challenge.nonce", ReportDataV2Algorithm)
 		}
 		issuedAt, err := canonical.DecodeLowerHex("challenge.issued_at", c.IssuedAt, issuedAtSize)
@@ -458,7 +461,15 @@ func decode(docBytes []byte) (*Document, error) {
 		return nil, fmt.Errorf("unsupported document format %q", raw.Format)
 	}
 
-	if err := raw.Challenge.parse(); err != nil {
+	var carried struct {
+		Challenge map[string]jsontext.Value `json:"challenge"`
+	}
+	if err := json.Unmarshal(docBytes, &carried); err != nil {
+		return nil, fmt.Errorf("parsing attestation document: %w", err)
+	}
+	_, hasNonce := carried.Challenge["nonce"]
+	_, hasIssuedAt := carried.Challenge["issued_at"]
+	if err := raw.Challenge.parse(hasNonce, hasIssuedAt); err != nil {
 		return nil, err
 	}
 
