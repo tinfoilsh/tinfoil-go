@@ -129,8 +129,9 @@ type AcceptOutputs struct {
 	// SigningKeyHint is the hint of the pinned key that verified an approval
 	// (v3-authenticate-approval).
 	SigningKeyHint string `json:"signing_key_hint,omitempty"`
-	// Timestamp is the authenticated genTime, RFC 3339 in UTC at second
-	// precision (v3-verify-timestamp).
+	// Timestamp is the authenticated genTime (v3-verify-timestamp) or the
+	// time a document binds, which that stage does not authenticate
+	// (v3-check-timestamped-envelope), RFC 3339 in UTC at second precision.
 	Timestamp string `json:"timestamp,omitempty"`
 }
 
