@@ -13,8 +13,8 @@ import (
 
 var testIssuedAt = time.Date(2026, 12, 12, 1, 2, 3, 999, time.UTC)
 
-// buildTimestamped builds a timestamped document issued at testIssuedAt and
-// returns it with the REPORT_DATA its quote signed.
+// buildTimestamped builds a document issued at testIssuedAt and returns it
+// with the REPORT_DATA its quote signed.
 func buildTimestamped(t *testing.T) ([]byte, [64]byte) {
 	t.Helper()
 	var signed [64]byte
@@ -37,6 +37,7 @@ func withChallenge(t *testing.T, docBytes []byte, edit func(*challenge)) []byte 
 
 func TestTimestampedDocumentRoundTrip(t *testing.T) {
 	docBytes, signed := buildTimestamped(t)
+	assert.NotContains(t, string(docBytes), `"nonce"`)
 
 	doc, err := ParseTimestamped(docBytes)
 	require.NoError(t, err)
@@ -46,72 +47,48 @@ func TestTimestampedDocumentRoundTrip(t *testing.T) {
 	reportData, ok := doc.ExpectedReportData()
 	require.True(t, ok)
 	assert.Equal(t, signed, reportData, "the quote signs the REPORT_DATA a verifier recomputes")
-	assert.Equal(t, testCryptoMaterial(), doc.CryptoMaterialItems())
-
-	var raw rawDocument
-	require.NoError(t, json.Unmarshal(docBytes, &raw))
-	assert.Equal(t, ReportDataV2Algorithm, raw.Challenge.ReportDataAlgorithm)
-	assert.Equal(t, hex.EncodeToString(TimestampNonce(testIssuedAt)), raw.Challenge.Nonce, "device evidence is collected under the nonce derived from the time")
-	cryptoHash, err := hex.DecodeString(raw.CPUEvidence.Endorsed.CryptoMaterialHash)
-	require.NoError(t, err)
-	deviceHash, err := hex.DecodeString(raw.CPUEvidence.Endorsed.DeviceEvidenceHash)
-	require.NoError(t, err)
-	recomputed, err := ComputeTimestampedReportData(testIssuedAt, cryptoHash, deviceHash)
-	require.NoError(t, err)
-	assert.Equal(t, signed, recomputed)
-	later, err := ComputeTimestampedReportData(testIssuedAt.Add(time.Second), cryptoHash, deviceHash)
-	require.NoError(t, err)
-	assert.NotEqual(t, signed, later)
 }
 
 func TestNonceAndTimestampedDocumentsDoNotPassForEachOther(t *testing.T) {
 	timestamped, signedTimestamped := buildTimestamped(t)
-	// What an attester returns to a caller that sends, as its nonce, the
-	// nonce of the timestamped document.
+	// What an attester returns to a caller whose nonce is the bytes that
+	// stand for the time in the timestamped document.
 	nonce := TimestampNonce(testIssuedAt)
 	var signedChallenged [64]byte
 	challenged, err := Build(BuildInput{Nonce: nonce, CryptoMaterial: testCryptoMaterial()},
 		fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), &signedChallenged))
 	require.NoError(t, err)
-	assert.NotEqual(t, signedTimestamped, signedChallenged, "the same nonce and sections bind other REPORT_DATA in each kind")
+	assert.NotEqual(t, signedTimestamped, signedChallenged, "the same bytes and sections bind other REPORT_DATA in each kind")
 
 	_, err = Parse(timestamped, nonce)
 	assert.ErrorContains(t, err, "answers no nonce")
 	_, err = ParseTimestamped(challenged)
 	assert.ErrorContains(t, err, "issued_at")
-	doc, err := Parse(challenged, nonce)
-	require.NoError(t, err)
-	_, ok := doc.IssuedAt()
-	assert.False(t, ok)
 
-	// Relabelled as the other kind, each still carries the REPORT_DATA of
-	// its own.
+	// Relabelled as the other kind, each still carries its own REPORT_DATA.
 	seconds := testIssuedAt.Unix()
-	relabelled := withChallenge(t, challenged, func(c *challenge) {
-		c.IssuedAt, c.ReportDataAlgorithm = &seconds, ReportDataV2Algorithm
-	})
-	_, err = ParseTimestamped(relabelled)
+	_, err = ParseTimestamped(withChallenge(t, challenged, func(c *challenge) {
+		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = "", &seconds, ReportDataV2Algorithm
+	}))
 	assert.ErrorContains(t, err, "report_data does not match")
-	stripped := withChallenge(t, timestamped, func(c *challenge) {
-		c.IssuedAt, c.ReportDataAlgorithm = nil, ReportDataV1Algorithm
-	})
-	_, err = Parse(stripped, nonce)
+	_, err = Parse(withChallenge(t, timestamped, func(c *challenge) {
+		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(nonce), nil, ReportDataV1Algorithm
+	}), nonce)
 	assert.ErrorContains(t, err, "report_data does not match")
 }
 
 func TestParseTimestampedRejectsAChangedChallenge(t *testing.T) {
 	docBytes, _ := buildTimestamped(t)
-	later := testIssuedAt.Add(time.Second)
-	seconds, negative := later.Unix(), int64(-1)
+	later, negative := testIssuedAt.Unix()+1, int64(-1)
 	for name, tc := range map[string]struct {
 		edit func(*challenge)
 		want string
 	}{
-		"another time":                     {func(c *challenge) { c.IssuedAt = &seconds }, "nonce does not match"},
-		"another time and its nonce":       {func(c *challenge) { c.IssuedAt, c.Nonce = &seconds, hex.EncodeToString(TimestampNonce(later)) }, "report_data does not match"},
-		"no time":                          {func(c *challenge) { c.IssuedAt = nil }, "requires a challenge.issued_at"},
-		"a time before 1970":               {func(c *challenge) { c.IssuedAt = &negative }, "requires a challenge.issued_at"},
-		"a time under the nonce algorithm": {func(c *challenge) { c.ReportDataAlgorithm = ReportDataV1Algorithm }, "issued_at requires"},
+		"another time":        {func(c *challenge) { c.IssuedAt = &later }, "report_data does not match"},
+		"no time":             {func(c *challenge) { c.IssuedAt = nil }, "needs challenge.issued_at"},
+		"a time before 1970":  {func(c *challenge) { c.IssuedAt = &negative }, "needs challenge.issued_at"},
+		"a nonce as well":     {func(c *challenge) { c.Nonce = hex.EncodeToString(testNonce()) }, "no challenge.nonce"},
+		"the nonce algorithm": {func(c *challenge) { c.ReportDataAlgorithm = ReportDataV1Algorithm }, "issued_at needs"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := ParseTimestamped(withChallenge(t, docBytes, tc.edit))
