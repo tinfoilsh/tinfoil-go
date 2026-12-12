@@ -102,7 +102,8 @@ type endorsed struct {
 }
 
 // endorse serializes each endorsed section once, holds it to Parse's rules,
-// and derives the REPORT_DATA the sections bind for nonce.
+// and derives the REPORT_DATA the sections bind under algorithm for nonce,
+// a verifier's nonce or the bytes of TimestampNonce.
 func endorse(algorithm string, nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
 	if len(nonce) != NonceSize {
 		return nil, fmt.Errorf("nonce must be %d bytes, got %d", NonceSize, len(nonce))
