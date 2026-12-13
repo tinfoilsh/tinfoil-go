@@ -90,3 +90,27 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 		})
 	}
 }
+
+// A request for the model list is not sealed, so the client's origin binding
+// alone keeps it, and the credential that it carries, on the gateway: a
+// redirect to plain HTTP or to another origin is refused before it is sent.
+func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	for _, location := range []string{"http://gateway.example/v1/models", "https://elsewhere.example/v1/models"} {
+		var sent []string
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			sent = append(sent, req.URL.String())
+			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {location}}, Body: http.NoBody, Request: req}, nil
+		})
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: "https://gateway.example/"})
+		require.NoError(t, err)
+		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer key")
+		_, err = gw.Do(req)
+		require.ErrorIs(t, err, ErrConfiguration, location)
+		require.ErrorContains(t, err, "refusing to send request")
+		require.Equal(t, []string{"https://gateway.example/v1/models"}, sent, "the redirect to %s is not followed", location)
+	}
+}
