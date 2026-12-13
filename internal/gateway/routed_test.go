@@ -206,7 +206,7 @@ func TestARequestForTheModelListGoesToTheGatewayAsItIs(t *testing.T) {
 		return newResponse(http.StatusOK, `{"object":"list","data":[]}`), nil
 	})
 	g := newRoutedGateway("first")
-	for _, target := range []string{"https://gateway.example/v1/models", "https://gateway.example/mount/v1/models/", "https://gateway.example/v1/models/some-model"} {
+	for _, target := range []string{"https://gateway.example/v1/models", "https://gateway.example/mount/openai/v1/models?limit=2"} {
 		req, err := http.NewRequest(http.MethodGet, target, nil)
 		require.NoError(t, err)
 		req.Header.Set("Authorization", "Bearer one")
@@ -218,19 +218,23 @@ func TestARequestForTheModelListGoesToTheGatewayAsItIs(t *testing.T) {
 		require.Equal(t, "Bearer one", sent.Header.Get("Authorization"))
 		require.Empty(t, sent.Header.Values(sealHeader), "nothing is sealed, so no replica is named")
 	}
-	require.Len(t, listed, 3)
+	require.Len(t, listed, 2)
 	require.Empty(t, g.picks, "the gateway is asked for no replica")
 
-	for _, target := range []string{"https://gateway.example/v1/modelsets", "https://gateway.example/v1/files"} {
-		req, err := http.NewRequest(http.MethodGet, target, nil)
+	for _, other := range []struct{ method, target string }{
+		{http.MethodGet, "https://gateway.example/v1/models/some-model"},
+		{http.MethodGet, "https://gateway.example/v1/modelsets"},
+		{http.MethodPost, "https://gateway.example/v1/models"},
+	} {
+		req, err := http.NewRequest(other.method, other.target, nil)
 		require.NoError(t, err)
 		req.Header.Set(modelHeader, sealTestModel)
 		resp, err := g.RoundTrip(req)
-		require.NoError(t, err, target)
+		require.NoError(t, err, other.target)
 		resp.Body.Close()
 	}
-	require.Len(t, listed, 3, "any other request goes to a replica")
-	require.Len(t, g.picks, 1)
+	require.Len(t, listed, 2, "any other request goes to a replica")
+	require.Equal(t, []string{"first", "first", "first"}, g.sent)
 }
 
 func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {

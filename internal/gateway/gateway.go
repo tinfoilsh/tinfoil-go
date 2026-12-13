@@ -532,13 +532,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 }
 
-// listsModels reports whether req asks for the model list or for one of its
-// entries. Such a request names no model to pick a replica of and has no body
-// to seal: the gateway answers it itself, as a router answers it on the
-// router route.
+// listsModels reports whether req asks for the model list. Such a request
+// names no model to pick a replica of and has no body to seal: the gateway
+// answers it itself, as a router answers it on the router route.
 func listsModels(req *http.Request) bool {
-	path := strings.TrimSuffix(req.URL.Path, "/")
-	return req.Method == http.MethodGet && (strings.HasSuffix(path, modelsPath) || strings.Contains(path, modelsPath+"/"))
+	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, modelsPath)
 }
 
 // candidate returns a verified replica for c's request with prefix, and the
