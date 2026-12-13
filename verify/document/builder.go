@@ -7,6 +7,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/verify/document/collateral"
 )
@@ -15,6 +16,9 @@ import (
 type BuildInput struct {
 	// Nonce is the verifier's challenge, NonceSize bytes.
 	Nonce []byte
+	// IssuedAt, when set, takes the place of Nonce: the document is
+	// timestamped.
+	IssuedAt time.Time
 	// CryptoMaterial and DeviceEvidence are the endorsed sections, hash-bound
 	// into the quote's REPORT_DATA. A nil slice endorses no items.
 	CryptoMaterial []CryptoMaterialItem
@@ -48,7 +52,15 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	// Copied so a caller reusing its buffer cannot change the nonce between
 	// the REPORT_DATA the quote signs and the challenge the document carries.
 	nonce := slices.Clone(in.Nonce)
-	sections, err := endorse(nonce, in.CryptoMaterial, in.DeviceEvidence)
+	bound := challenge{Nonce: hex.EncodeToString(nonce), ReportDataAlgorithm: ReportDataV1Algorithm}
+	if !in.IssuedAt.IsZero() {
+		if seconds := in.IssuedAt.Unix(); len(nonce) != 0 || seconds < 0 || seconds > maxIssuedAt {
+			return nil, fmt.Errorf("%w: a timestamped document takes no nonce and a time from 1970 on", ErrInvalidInput)
+		}
+		nonce = TimestampNonce(in.IssuedAt)
+		bound = challenge{IssuedAt: hex.EncodeToString(nonce[NonceSize-issuedAtSize:]), ReportDataAlgorithm: ReportDataV2Algorithm}
+	}
+	sections, err := endorse(bound.ReportDataAlgorithm, nonce, in.CryptoMaterial, in.DeviceEvidence)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -72,7 +84,7 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	if len(report) == 0 {
 		return nil, fmt.Errorf("quote generator returned an empty report")
 	}
-	docBytes, err := sections.assemble(nonce, format, report, in.Collateral, in.CollateralFormat)
+	docBytes, err := sections.assemble(bound, format, report, in.Collateral, in.CollateralFormat)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidInput, err)
 	}
@@ -90,8 +102,9 @@ type endorsed struct {
 }
 
 // endorse serializes each endorsed section once, holds it to Parse's rules,
-// and derives the REPORT_DATA the sections bind for nonce.
-func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
+// and derives the REPORT_DATA the sections bind under algorithm for nonce,
+// a verifier's nonce or the bytes of TimestampNonce.
+func endorse(algorithm string, nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
 	if len(nonce) != NonceSize {
 		return nil, fmt.Errorf("nonce must be %d bytes, got %d", NonceSize, len(nonce))
 	}
@@ -116,7 +129,7 @@ func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence [
 	if _, _, err := parseDeviceEvidence(e.deviceEvidence); err != nil {
 		return nil, err
 	}
-	e.reportData, err = ComputeReportData(nonce, e.cryptoHash[:], e.deviceHash[:])
+	e.reportData, err = computeReportData(algorithm, nonce, e.cryptoHash[:], e.deviceHash[:])
 	if err != nil {
 		return nil, err
 	}
@@ -124,18 +137,15 @@ func endorse(nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence [
 }
 
 // assemble serializes the complete document.
-func (e *endorsed) assemble(nonce []byte, format string, report []byte, entries []collateral.Entry, collateralFormat string) ([]byte, error) {
+func (e *endorsed) assemble(bound challenge, format string, report []byte, entries []collateral.Entry, collateralFormat string) ([]byte, error) {
 	// Preserve the wire shape accepted by legacy v3 verifiers.
 	if collateralFormat == collateral.FormatV2 {
 		collateralFormat = ""
 	}
+	bound.ReportData = hex.EncodeToString(e.reportData[:])
 	docBytes, err := json.Marshal(rawDocument{
-		Format: AttestationV3Format,
-		Challenge: challenge{
-			Nonce:               hex.EncodeToString(nonce),
-			ReportData:          hex.EncodeToString(e.reportData[:]),
-			ReportDataAlgorithm: ReportDataV1Algorithm,
-		},
+		Format:    AttestationV3Format,
+		Challenge: bound,
 		CPUEvidence: rawCPUEvidence{
 			Format:       format,
 			ReportBase64: base64.StdEncoding.EncodeToString(report),
