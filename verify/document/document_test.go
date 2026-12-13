@@ -277,7 +277,7 @@ func TestVerifyRejectsUnknownAlgorithm(t *testing.T) {
 
 	tampered := bytes.Replace(docBytes,
 		[]byte(ReportDataV1Algorithm),
-		[]byte("https://tinfoil.sh/report-data/v2"), 1)
+		[]byte("https://tinfoil.sh/report-data/v9"), 1)
 	_, err := Parse(tampered, nonce)
 	assert.ErrorContains(t, err, "report_data_algorithm")
 }
