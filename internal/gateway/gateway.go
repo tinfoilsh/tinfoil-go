@@ -31,6 +31,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
 const (
@@ -166,8 +167,9 @@ type Config struct {
 	// BaseURL is the gateway's URL, which requests are sent to and which the
 	// catalog and the attestation relay join under.
 	BaseURL string
-	// Catalog is read on every request; nil fetches it from the gateway on
-	// first use and refreshes it every catalogRefreshInterval.
+	// Catalog is read on every request, and the transport picks each
+	// request's replica among its hosts. With nil the gateway picks: the
+	// transport asks it for a replica when it knows none for a request.
 	Catalog func() Catalog
 	// ModelPins names the models that are served from a pinned project or
 	// repository.
@@ -195,12 +197,16 @@ func NewTransport(c Config) (*Transport, error) {
 	relay := func(ctx context.Context, host string, nonce []byte) ([]byte, error) {
 		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
 	}
-	catalog := func(context.Context) (Catalog, error) { return c.Catalog(), nil }
-	if c.Catalog == nil {
-		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return FetchCatalog(ctx, c.BaseURL) }}).get
+	var catalog func(context.Context) (Catalog, error)
+	var routed *routes
+	if c.Catalog != nil {
+		catalog = func(context.Context) (Catalog, error) { return c.Catalog(), nil }
+	} else {
+		routed = newRoutes(c.BaseURL)
 	}
 	return &Transport{
 		catalog: catalog,
+		routes:  routed,
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
 		build: func(r replica) (*verifiedReplicaTransport, error) {
@@ -224,8 +230,11 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 // Cache prefixes keep conversations whose prompts reach minPrefixPromptBytes
 // on the same replica across requests.
 type Transport struct {
-	build    func(replica) (*verifiedReplicaTransport, error)
+	build func(replica) (*verifiedReplicaTransport, error)
+	// catalog reads the caller's catalog. Without one the gateway picks
+	// replicas, and routes holds what it has named.
 	catalog  func(context.Context) (Catalog, error)
+	routes   *routes
 	policy   gatewayPolicy
 	secret   string
 	enclaves sync.Map // replica to *verifiedReplicaTransport
@@ -275,7 +284,8 @@ type VerificationAttempt struct {
 // verify: the verification that its requests are bound to now, if any, and
 // its last attempt at verification.
 type ReplicaVerification struct {
-	// Host is the replica's host.
+	// Host is the replica's host in a catalog, or the label that a gateway
+	// that picks replicas names it by.
 	Host string
 	// Request model names, not attested identities.
 	Models      []string
@@ -320,27 +330,6 @@ func (t *Transport) Replicas() []ReplicaVerification {
 	return results
 }
 
-// Models returns the catalog's models that the policy serves, sorted, without
-// verifying replicas. A failed catalog refresh doesn't fail it; only the
-// first fetch can.
-func (t *Transport) Models(ctx context.Context) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	catalog, err := t.catalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	models := []string{}
-	for model := range catalog {
-		if _, _, err := t.policy.resolve(model, catalog); err == nil {
-			models = append(models, model)
-		}
-	}
-	slices.Sort(models)
-	return models, nil
-}
-
 // EnsureVerified returns the report of a valid verification of a replica
 // serving model. It tries replicas in a fixed order for the model, so
 // repeated calls verify the same replica while it stays valid, and stops once
@@ -360,6 +349,31 @@ func (t *Transport) Reverify(ctx context.Context, model string) (*verify.Verific
 }
 
 func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (*verify.VerificationReport, error) {
+	if t.routes != nil {
+		// No request, so no caller: a replica that the gateway gives a
+		// caller without a credential.
+		c := caller{model: model}
+		var verified *verify.VerificationReport
+		var err error
+		for range maxPickAttempts {
+			var r replica
+			var rt *verifiedReplicaTransport
+			if r, rt, err = t.candidate(ctx, c, ""); err != nil {
+				return nil, err
+			}
+			if !force {
+				return rt.ensureVerified(ctx)
+			}
+			// As with a catalog: a failure that keeps a valid verification
+			// is the outcome, and one that discards it moves on to another
+			// replica.
+			if verified, err = rt.reverify(ctx); err == nil || rt.currentVerification() != nil || ctx.Err() != nil {
+				return verified, err
+			}
+			t.routes.forget(c, r)
+		}
+		return nil, err
+	}
 	catalog, err := t.catalog(ctx)
 	if err != nil {
 		return nil, err
@@ -398,7 +412,10 @@ type verifiedReplicaTransport struct {
 	currentVerification func() *verify.VerificationReport
 	ensureVerified      func(context.Context) (*verify.VerificationReport, error)
 	reverify            func(context.Context) (*verify.VerificationReport, error)
-	models              sync.Map
+	// verifyDocument verifies a document that was fetched for a nonce
+	// together with the replica's name.
+	verifyDocument func(ctx context.Context, doc, nonce []byte) (*verify.VerificationReport, error)
+	models         sync.Map
 }
 
 // newReplicaTransport sends a replica's requests through rt, and verifies
@@ -410,6 +427,7 @@ func newReplicaTransport(rt http.RoundTripper, keyed *transport.Transport) *veri
 		currentVerification: keyed.CurrentVerification,
 		ensureVerified:      keyed.EnsureVerified,
 		reverify:            keyed.Reverify,
+		verifyDocument:      keyed.VerifyDocument,
 	}
 }
 
@@ -466,34 +484,22 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeRequestBody(req)
 		return nil, err
 	}
+	if listsModels(req) {
+		return http.DefaultTransport.RoundTrip(req)
+	}
 	req = req.Clone(req.Context())
 	if err := t.prepare(req); err != nil {
 		return nil, err
 	}
-	model := req.Header.Get(modelHeader)
-	catalog, err := t.catalog(req.Context())
-	if err != nil {
-		closeRequestBody(req)
-		return nil, err
-	}
-	hosts, r, err := t.policy.resolve(model, catalog)
+	c := caller{model: req.Header.Get(modelHeader), authorization: req.Header.Get("Authorization")}
+	prefix := req.Header.Get(cachePrefixHeader)
+	r, rt, err := t.candidate(req.Context(), c, prefix)
 	if err != nil {
 		closeRequestBody(req)
 		return nil, err
 	}
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	replayable := !hasBody || req.GetBody != nil
-	var rt *verifiedReplicaTransport
-	prefix := req.Header.Get(cachePrefixHeader)
-	for _, r.host = range rank(hosts, prefix, t.reroutedHost(prefix)) {
-		if rt, _, err = t.verified(req.Context(), r); err == nil {
-			break
-		}
-	}
-	if err != nil {
-		closeRequestBody(req)
-		return nil, err
-	}
 	for redirects := 0; ; redirects++ {
 		out := req.Clone(req.Context())
 		out.Header.Set(sealHeader, r.host)
@@ -521,7 +527,100 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, fmt.Errorf("following gateway route to enclave %s: %w", routed, err)
 		}
 		t.remember(prefix, routed)
+		if t.routes != nil {
+			t.routes.learn(c, r)
+		}
 	}
+}
+
+// listsModels reports whether req asks for the model list. Such a request
+// names no model to pick a replica of and has no body to seal: the gateway
+// answers it itself, as a router answers it on the router route.
+func listsModels(req *http.Request) bool {
+	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, modelsPath)
+}
+
+// candidate returns a verified replica for c's request with prefix, and the
+// replica's transport. From a catalog it is the first of the model's hosts,
+// in the prefix's order, that verifies. When the gateway picks, it is the
+// first that verifies of the replicas that the gateway has named for c, in
+// the same order, and with none of those the replica that the gateway picks.
+func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
+	if t.routes == nil {
+		catalog, err := t.catalog(ctx)
+		if err != nil {
+			return replica{}, nil, err
+		}
+		hosts, r, err := t.policy.resolve(c.model, catalog)
+		if err != nil {
+			return replica{}, nil, err
+		}
+		var rt *verifiedReplicaTransport
+		for _, r.host = range rank(hosts, prefix, t.reroutedHost(prefix)) {
+			if rt, _, err = t.verified(ctx, r); err == nil {
+				break
+			}
+		}
+		return r, rt, err
+	}
+	known := t.routes.of(c)
+	labels := make([]string, len(known))
+	for i, r := range known {
+		labels[i] = r.host
+	}
+	for _, label := range rank(labels, prefix, t.reroutedHost(prefix)) {
+		r := known[slices.Index(labels, label)]
+		rt, _, err := t.verified(ctx, r)
+		if err == nil {
+			return r, rt, nil
+		}
+		if ctx.Err() != nil {
+			return replica{}, nil, err
+		}
+		t.routes.forget(c, r)
+	}
+	return t.picked(ctx, c, prefix)
+}
+
+// picked asks the gateway for a replica for c's request with prefix and
+// returns it once its attestation, which comes with the answer, verifies
+// under the policy resolved for the model. A replica that fails is left out
+// of the next answer, up to maxPickAttempts answers.
+func (t *Transport) picked(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
+	var exclude []string
+	var failure error
+	for range maxPickAttempts {
+		nonce, err := document.RandomNonce()
+		if err != nil {
+			return replica{}, nil, err
+		}
+		label, entry, doc, err := t.routes.pick(ctx, c, prefix, nonce, exclude)
+		if err != nil {
+			return replica{}, nil, err
+		}
+		_, r, err := t.policy.resolve(c.model, Catalog{c.model: entry})
+		if err != nil {
+			return replica{}, nil, err
+		}
+		r.host = label
+		rt, err := t.enclave(r)
+		if err != nil {
+			return replica{}, nil, err
+		}
+		// A replica that another caller's requests verified needs no more.
+		if rt.currentVerification() == nil {
+			if _, failure = rt.verifyDocument(ctx, doc, nonce); failure != nil {
+				if ctx.Err() != nil {
+					return replica{}, nil, failure
+				}
+				exclude = append(exclude, label)
+				continue
+			}
+		}
+		t.routes.learn(c, r)
+		return r, rt, nil
+	}
+	return replica{}, nil, failure
 }
 
 func (t *Transport) prepare(req *http.Request) error {

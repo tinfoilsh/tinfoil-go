@@ -64,7 +64,7 @@ func attestedCases() []attestedCase {
 
 func gatewayCase(name, gatewayURL, wantDefault string) attestedCase {
 	return attestedCase{name: name, wantDefault: wantDefault, newClient: func(t *testing.T) (AttestedHTTPClient, *http.Client, *http.Client) {
-		c, err := unverifiedGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: gatewayURL, Catalog: func() Catalog { return Catalog{} }})
+		c, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: gatewayURL, Catalog: func() Catalog { return Catalog{} }})
 		require.NoError(t, err)
 		return c, c.secure, c.Client
 	}}
@@ -271,14 +271,14 @@ func TestOpenAIClientJoinsTheAPIPathUnderTheGatewayURL(t *testing.T) {
 		{"https://gateway.example/mount", "/openai/v1", "https://gateway.example/mount/openai/v1/"},
 		{"https://gateway.example/mount/", "/openai/v1/", "https://gateway.example/mount/openai/v1/"},
 	} {
-		gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: tc.gatewayURL, Catalog: func() Catalog { return Catalog{} }})
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: tc.gatewayURL, Catalog: func() Catalog { return Catalog{} }})
 		require.NoError(t, err)
 		client, err := NewOpenAIClient(gw, apiPathOptions(tc.apiPath)...)
 		require.NoError(t, err, "an API path is valid with a gateway client")
 		require.Equal(t, tc.want, client.BaseURL(), "%q %q", tc.gatewayURL, tc.apiPath)
 		require.Equal(t, []string{tc.want + "models"}, listModels(t, client, gw.secure))
 	}
-	gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, Catalog: func() Catalog { return Catalog{} }})
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, Catalog: func() Catalog { return Catalog{} }})
 	require.NoError(t, err)
 	client, err := NewOpenAIClient(gw, WithAPIPath("/v1/../admin/"))
 	require.Nil(t, client)
