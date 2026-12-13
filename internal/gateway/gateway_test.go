@@ -231,11 +231,12 @@ func TestSealUploadReplay(t *testing.T) {
 }
 
 // The cache salt and prefix of SPEC §14.7.4's vector: secret test-secret,
-// Authorization: Bearer test-api-key, and specCacheBody.
+// Authorization: Bearer test-api-key, and specCacheBody, whose
+// prompt_cache_key lets a prompt under the floor carry its prefix.
 const (
-	specCacheBody   = `{"model":"test-model","messages":[{"role":"user","content":"hello"}]}`
+	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","messages":[{"role":"user","content":"hello"}]}`
 	specCacheSalt   = "DpKycpNLBpMrAyjpNCVBx66rSpZVwsZJPz5Ty66bBy8"
-	specCachePrefix = "ede1ce81b1779c5d9431ab8d3a073b06a8507da5cc3178ff385c13cef8ff02f6"
+	specCachePrefix = "bb740d0959bbedefd64313c549e35475238b35a15920b0e05745a5e7a1895ec0"
 )
 
 func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
@@ -319,6 +320,12 @@ func TestSealFallsOverToAReplicaThatVerifies(t *testing.T) {
 // replica received.
 func sealCacheScope(t *testing.T, clientSecret, authorization, body string) (json.RawMessage, string) {
 	t.Helper()
+	return sealCacheScopeAt(t, "/v1/chat/completions", clientSecret, authorization, body)
+}
+
+// sealCacheScopeAt is sealCacheScope for a request to path.
+func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body string) (json.RawMessage, string) {
+	t.Helper()
 	var fields map[string]json.RawMessage
 	var prefix string
 	seal := sealTestTransport(func(string) (http.RoundTripper, error) {
@@ -330,7 +337,7 @@ func sealCacheScope(t *testing.T, clientSecret, authorization, body string) (jso
 		}), nil
 	})
 	seal.secret = clientSecret
-	req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, "https://gateway.example"+path, strings.NewReader(body))
 	require.NoError(t, err)
 	req.Header.Set("Content-Type", "application/json")
 	if authorization != "" {
@@ -640,7 +647,7 @@ func TestCacheScopeRefusesAShortSecretInFIPSOnlyMode(t *testing.T) {
 		return
 	}
 	tr := &Transport{secret: "short"}
-	_, err := tr.scopeCache(http.Header{}, map[string]json.RawMessage{}, []byte(`{}`))
+	_, err := tr.scopeCache(http.Header{}, "", map[string]json.RawMessage{}, []byte(`{}`))
 	testutil.RequireCategory(t, err, errs.ErrConfiguration)
 }
 
