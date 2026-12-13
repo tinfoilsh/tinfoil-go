@@ -169,9 +169,7 @@ type Config struct {
 	BaseURL string
 	// Catalog is read on every request, and the transport picks each
 	// request's replica among its hosts. With nil the gateway picks: the
-	// transport asks it for a replica when it knows none for a request, and
-	// in place of a catalog fetches the gateway's model list on first use
-	// and refreshes it every catalogRefreshInterval.
+	// transport asks it for a replica when it knows none for a request.
 	Catalog func() Catalog
 	// ModelPins names the models that are served from a pinned project or
 	// repository.
@@ -199,11 +197,12 @@ func NewTransport(c Config) (*Transport, error) {
 	relay := func(ctx context.Context, host string, nonce []byte) ([]byte, error) {
 		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
 	}
-	catalog := func(context.Context) (Catalog, error) { return c.Catalog(), nil }
+	var catalog func(context.Context) (Catalog, error)
 	var routed *routes
-	if c.Catalog == nil {
+	if c.Catalog != nil {
+		catalog = func(context.Context) (Catalog, error) { return c.Catalog(), nil }
+	} else {
 		routed = newRoutes(c.BaseURL)
-		catalog = (&catalogCache{fetch: func(ctx context.Context) (Catalog, error) { return routed.models(ctx) }}).get
 	}
 	return &Transport{
 		catalog: catalog,
@@ -230,10 +229,10 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 // Transport seals each request to a verified replica of the model it names.
 // Cache prefixes keep conversations on the same replica across requests.
 type Transport struct {
-	build   func(replica) (*verifiedReplicaTransport, error)
-	catalog func(context.Context) (Catalog, error)
-	// routes is set when the gateway picks replicas: catalog then lists the
-	// gateway's models and names no replica.
+	build func(replica) (*verifiedReplicaTransport, error)
+	// catalog reads the caller's catalog. Without one the gateway picks
+	// replicas, and routes holds what it has named.
+	catalog  func(context.Context) (Catalog, error)
 	routes   *routes
 	policy   gatewayPolicy
 	secret   string
@@ -328,27 +327,6 @@ func (t *Transport) Replicas() []ReplicaVerification {
 			strings.Compare(a.Reference, b.Reference), strings.Compare(a.PinnedModel, b.PinnedModel))
 	})
 	return results
-}
-
-// Models returns the models of the catalog, or of the gateway's model list,
-// that the policy serves, sorted, without verifying replicas. A failed
-// refresh doesn't fail it; only the first fetch can.
-func (t *Transport) Models(ctx context.Context) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	catalog, err := t.catalog(ctx)
-	if err != nil {
-		return nil, err
-	}
-	models := []string{}
-	for model := range catalog {
-		if _, _, err := t.policy.resolve(model, catalog); err == nil {
-			models = append(models, model)
-		}
-	}
-	slices.Sort(models)
-	return models, nil
 }
 
 // EnsureVerified returns the report of a valid verification of a replica
@@ -505,6 +483,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeRequestBody(req)
 		return nil, err
 	}
+	if listsModels(req) {
+		return http.DefaultTransport.RoundTrip(req)
+	}
 	req = req.Clone(req.Context())
 	if err := t.prepare(req); err != nil {
 		return nil, err
@@ -549,6 +530,15 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			t.routes.learn(c, r)
 		}
 	}
+}
+
+// listsModels reports whether req asks for the model list or for one of its
+// entries. Such a request names no model to pick a replica of and has no body
+// to seal: the gateway answers it itself, as a router answers it on the
+// router route.
+func listsModels(req *http.Request) bool {
+	path := strings.TrimSuffix(req.URL.Path, "/")
+	return req.Method == http.MethodGet && (strings.HasSuffix(path, modelsPath) || strings.Contains(path, modelsPath+"/"))
 }
 
 // candidate returns a verified replica for c's request with prefix, and the

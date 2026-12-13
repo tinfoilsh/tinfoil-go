@@ -3,11 +3,8 @@ package gateway
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -21,9 +18,10 @@ import (
 
 const (
 	replicaAttestationPath = "replica-attestation"
-	modelsPath             = "v1/models"
-	projectHeader          = "X-Tinfoil-Project"
-	repoHeader             = "X-Tinfoil-Repo"
+	// modelsPath ends the path of a request for the model list.
+	modelsPath    = "/models"
+	projectHeader = "X-Tinfoil-Project"
+	repoHeader    = "X-Tinfoil-Repo"
 	// maxCallers is how many callers' replicas a transport keeps, and
 	// maxCallerReplicas how many replicas of each.
 	maxCallers        = 1024
@@ -31,7 +29,6 @@ const (
 	// maxPickAttempts is how many replicas a request asks the gateway for
 	// while each one fails verification.
 	maxPickAttempts = 3
-	maxModelsBytes  = 2 << 20
 )
 
 // caller is who a gateway picks replicas for: the requests for one model
@@ -47,8 +44,6 @@ type routes struct {
 	// returns its label, what the gateway says to verify it against and its
 	// attestation document for nonce.
 	pick func(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error)
-	// models lists the gateway's models as a catalog without replicas.
-	models func(ctx context.Context) (Catalog, error)
 
 	mu    sync.Mutex
 	known map[caller][]replica
@@ -59,7 +54,6 @@ func newRoutes(baseURL string) *routes {
 		pick: func(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error) {
 			return fetchReplica(ctx, baseURL, c, prefix, nonce, exclude)
 		},
-		models: func(ctx context.Context) (Catalog, error) { return fetchModels(ctx, baseURL) },
 	}
 }
 
@@ -154,50 +148,4 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, 
 		return "", CatalogEntry{}, nil, errs.Network(fmt.Errorf("gateway named a replica by an invalid label: %w", err))
 	}
 	return label, CatalogEntry{Repo: answer.Get(repoHeader), Project: answer.Get(projectHeader), Hosts: []string{label}}, doc, nil
-}
-
-// fetchModels reads the model list of the gateway at baseURL as a catalog
-// that names no replica: each entry has the model itself in place of hosts,
-// since the gateway lists only models that it has a replica for. It keeps the
-// entries that FetchCatalog keeps, and reports failures as FetchCatalog does.
-func fetchModels(ctx context.Context, baseURL string) (Catalog, error) {
-	target, err := url.JoinPath(baseURL, modelsPath)
-	if err != nil {
-		return nil, errs.Configuration(err)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
-	if err != nil {
-		return nil, errs.Configuration(err)
-	}
-	resp, err := (&http.Client{Timeout: catalogFetchTimeout, CheckRedirect: fetch.RefuseInsecureRedirects}).Do(req)
-	if err != nil {
-		return nil, errs.Interrupted(ctx, err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, errs.Network(fmt.Errorf("fetching gateway models: %s", resp.Status))
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxModelsBytes+1))
-	if err != nil {
-		return nil, errs.Interrupted(ctx, fmt.Errorf("reading gateway models: %w", err))
-	}
-	if len(body) > maxModelsBytes {
-		return nil, errs.Network(fmt.Errorf("gateway models exceed %d bytes", maxModelsBytes))
-	}
-	var list struct {
-		Data []struct {
-			ID      string `json:"id"`
-			Repo    string `json:"repo"`
-			Project string `json:"project"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(body, &list); err != nil {
-		return nil, errs.Network(fmt.Errorf("decoding gateway models: %w", err))
-	}
-	catalog := make(Catalog, len(list.Data))
-	for _, model := range list.Data {
-		catalog[model.ID] = CatalogEntry{Repo: model.Repo, Project: model.Project, Hosts: []string{model.ID}}
-	}
-	maps.DeleteFunc(catalog, func(_ string, entry CatalogEntry) bool { return !entry.trusted() })
-	return catalog, nil
 }

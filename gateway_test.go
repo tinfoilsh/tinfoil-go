@@ -16,8 +16,8 @@ import (
 )
 
 // TestGatewayEndpointsJoinUnderItsURL runs a gateway client against a fake
-// gateway that records what it is sent: the model list fetch, the request
-// for a replica and the OpenAI request all join under the gateway's URL, as under an
+// gateway that records what it is sent: the request for a replica, the model
+// list and the OpenAI request all join under the gateway's URL, as under an
 // EHBP ProxyURL, whether or not it has a path and ends with a slash.
 func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 	original := http.DefaultTransport
@@ -48,12 +48,12 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 					}
 					return nil, errors.New("no replica in this test")
 				})
-				gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{
+				gw, err := NewGatewayHTTPClient(&GatewayOptions{
 					ModelPins: map[string]ModelPin{"m": {Project: "tinfoil-inference/m"}},
 					URL:       tc.gatewayURL,
 				})
 				require.NoError(t, err)
-				require.Equal(t, []string{tc.root + "v1/models"}, fetched, "the model list is fetched under the gateway's URL")
+				require.Empty(t, fetched, "a gateway client is built without network I/O")
 				require.Equal(t, strings.TrimSuffix(tc.root, "/"), strings.TrimSuffix(gw.BaseURL(), "/"))
 
 				var sent []string
@@ -72,11 +72,20 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 				require.Equal(t, []string{tc.root + "v1/chat/completions"}, sent, "the request joins the API path under the gateway's URL")
 				mu.Lock()
 				defer mu.Unlock()
-				asked := fetched[1:]
-				require.NotEmpty(t, asked)
-				for _, u := range asked {
+				require.NotEmpty(t, fetched)
+				for _, u := range fetched {
 					require.True(t, strings.HasPrefix(u, tc.root+"replica-attestation?nonce="), "the gateway is asked for a replica under its URL: %s", u)
 				}
+				fetched = nil
+				mu.Unlock()
+				listed, err := gw.Get(tc.root + "v1/models")
+				mu.Lock()
+				require.NoError(t, err)
+				body, err := io.ReadAll(listed.Body)
+				listed.Body.Close()
+				require.NoError(t, err)
+				require.Contains(t, string(body), `"id": "m"`, "the model list is the gateway's answer")
+				require.Equal(t, []string{tc.root + "v1/models"}, fetched, "a request for the model list goes to the gateway as it is")
 			})
 		})
 	}

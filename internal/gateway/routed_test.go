@@ -84,7 +84,7 @@ func newRoutedGateway(answers ...string) *routedGateway {
 // prefix, and returns the label of the replica that answered it.
 func (g *routedGateway) request(t *testing.T, authorization, prefix string) string {
 	t.Helper()
-	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
 	require.NoError(t, err)
 	req.Header.Set(modelHeader, sealTestModel)
 	if authorization != "" {
@@ -149,7 +149,7 @@ func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
 
 	never := newRoutedGateway("bad")
 	never.broken["bad"] = true
-	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", nil)
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
 	require.NoError(t, err)
 	req.Header.Set(modelHeader, sealTestModel)
 	_, err = never.RoundTrip(req)
@@ -195,6 +195,42 @@ func TestReverifyMovesOnFromAReplicaThatLosesItsVerification(t *testing.T) {
 	g.mu.Unlock()
 	_, err = g.Reverify(context.Background(), sealTestModel)
 	require.ErrorIs(t, err, errs.ErrAttestation, "with no replica that verifies the failure is the outcome")
+}
+
+func TestARequestForTheModelListGoesToTheGatewayAsItIs(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	var listed []*http.Request
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		listed = append(listed, req)
+		return newResponse(http.StatusOK, `{"object":"list","data":[]}`), nil
+	})
+	g := newRoutedGateway("first")
+	for _, target := range []string{"https://gateway.example/v1/models", "https://gateway.example/mount/v1/models/", "https://gateway.example/v1/models/some-model"} {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer one")
+		resp, err := g.RoundTrip(req)
+		require.NoError(t, err, target)
+		resp.Body.Close()
+		sent := listed[len(listed)-1]
+		require.Equal(t, target, sent.URL.String())
+		require.Equal(t, "Bearer one", sent.Header.Get("Authorization"))
+		require.Empty(t, sent.Header.Values(sealHeader), "nothing is sealed, so no replica is named")
+	}
+	require.Len(t, listed, 3)
+	require.Empty(t, g.picks, "the gateway is asked for no replica")
+
+	for _, target := range []string{"https://gateway.example/v1/modelsets", "https://gateway.example/v1/files"} {
+		req, err := http.NewRequest(http.MethodGet, target, nil)
+		require.NoError(t, err)
+		req.Header.Set(modelHeader, sealTestModel)
+		resp, err := g.RoundTrip(req)
+		require.NoError(t, err, target)
+		resp.Body.Close()
+	}
+	require.Len(t, listed, 3, "any other request goes to a replica")
+	require.Len(t, g.picks, 1)
 }
 
 func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {

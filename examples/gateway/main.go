@@ -13,7 +13,7 @@ import (
 
 func main() {
 	const model = "gpt-oss-120b"
-	gateway, err := tinfoil.NewGatewayHTTPClient(context.Background(), nil)
+	gateway, err := tinfoil.NewGatewayHTTPClient(nil)
 	if err != nil {
 		log.Fatal(err)
 	}

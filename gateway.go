@@ -52,7 +52,7 @@ type GatewayOptions struct {
 	// URL is the gateway's URL: its origin, or the URL that it is mounted
 	// under; empty selects Tinfoil's gateway, https://inference-gateway.tinfoil.sh/.
 	// Its path, if any, is where the gateway is mounted, not the API path,
-	// as for an EHBP ProxyURL: the model list, the attestation fetches and an
+	// as for an EHBP ProxyURL: the attestation fetches and an
 	// OpenAIClient's API path, "/v1/" by default, all join under it, whether
 	// or not it ends with a slash, so that https://gateway.example/tinfoil
 	// sends chat completions to
@@ -65,9 +65,7 @@ type GatewayOptions struct {
 	// request's replica among the hosts it lists. With nil the gateway picks.
 	// The client asks it for a replica, which comes with its attestation,
 	// when it knows none for a request, and then uses the replicas that the
-	// gateway names. It reads the gateway's model list when it is created and
-	// refreshes it every 10 seconds while the client is used; a failed
-	// refresh keeps the last list fetched.
+	// gateway names.
 	Catalog func() Catalog
 }
 
@@ -126,28 +124,15 @@ type GatewayHTTPClient struct {
 	transport *gateway.Transport
 }
 
-// NewGatewayHTTPClient copies opts and checks them before any network I/O,
-// then fetches the gateway's model list under ctx before it returns, so an
-// unreachable gateway fails here rather than on its first request. A model's
-// replicas are verified on its first request, so ModelPins may name models
-// that the gateway doesn't list.
+// NewGatewayHTTPClient copies opts and checks them, and does no network I/O:
+// a model's replica is selected and verified on the model's first request,
+// so an unreachable gateway fails there, and ModelPins may name models that
+// the gateway doesn't serve. A request for the model list, such as an
+// OpenAIClient's, is sent to the gateway as it is and answered by it.
 //
 // Experimental: the gateway route is new, and this API may change or be
 // removed in a later release.
-func NewGatewayHTTPClient(ctx context.Context, opts *GatewayOptions) (*GatewayHTTPClient, error) {
-	c, err := unverifiedGatewayHTTPClient(opts)
-	if err != nil {
-		return nil, err
-	}
-	if _, err := c.transport.Models(ctx); err != nil {
-		return nil, err
-	}
-	return c, nil
-}
-
-// unverifiedGatewayHTTPClient is NewGatewayHTTPClient without the network
-// I/O: the model list is fetched and replicas are verified on first use.
-func unverifiedGatewayHTTPClient(opts *GatewayOptions) (*GatewayHTTPClient, error) {
+func NewGatewayHTTPClient(opts *GatewayOptions) (*GatewayHTTPClient, error) {
 	if opts == nil {
 		opts = &GatewayOptions{}
 	}
@@ -200,13 +185,6 @@ func validateGatewayURL(baseURL string) error {
 // API path under, as EnclaveHTTPClient.BaseURL returns an EHBP ProxyURL.
 func (c *GatewayHTTPClient) BaseURL() string {
 	return c.baseURL
-}
-
-// Models returns the gateway's models that the client's policy serves,
-// sorted, without verifying replicas. A failed refresh of the gateway's list
-// doesn't fail it; only the first fetch can.
-func (c *GatewayHTTPClient) Models(ctx context.Context) ([]string, error) {
-	return c.transport.Models(ctx)
 }
 
 // EnsureVerified returns the report of a verification that is valid now of

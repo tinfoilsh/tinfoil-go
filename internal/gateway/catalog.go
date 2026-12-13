@@ -10,10 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
-	"sync"
 	"time"
-
-	"golang.org/x/sync/singleflight"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
@@ -23,11 +20,8 @@ import (
 const (
 	catalogPath         = "catalog"
 	catalogFetchTimeout = 10 * time.Second
-	// The gateway lists only replicas passing its health checks and reloads
-	// its config every 10 seconds, so a client refreshes as often.
-	catalogRefreshInterval = 10 * time.Second
-	maxCatalogBytes        = 2 << 20
-	trustedRepoOwner       = "tinfoilsh/"
+	maxCatalogBytes     = 2 << 20
+	trustedRepoOwner    = "tinfoilsh/"
 	// trustedProjectNamespace is the config registry namespace of Tinfoil's
 	// model enclaves, which the client trusts without a pin.
 	trustedProjectNamespace = "tinfoil-inference/"
@@ -106,65 +100,4 @@ func (e CatalogEntry) trustedProject() bool {
 func bareUnder(ref, owner string) bool {
 	name, _, _, err := verify.ParseReference(ref)
 	return err == nil && name == ref && strings.HasPrefix(name, owner)
-}
-
-// catalogCache fetches the catalog on first use and refreshes it on use once
-// catalogRefreshInterval has passed. Concurrent callers share one fetch. Until
-// a fetch succeeds, callers wait for it and a failure is retried on the next
-// use. After that, callers never wait: a stale catalog is returned while a
-// refresh runs, and a failed refresh keeps it for another interval.
-type catalogCache struct {
-	fetch func(context.Context) (Catalog, error)
-	group singleflight.Group
-
-	// mu is held from a caller's check through its DoChan, so a fetch that
-	// finishes after the check can't be followed by a redundant one.
-	mu      sync.Mutex
-	catalog Catalog
-	loaded  bool
-	// refreshAt is when the next refresh may start.
-	refreshAt time.Time
-}
-
-func (c *catalogCache) get(ctx context.Context) (Catalog, error) {
-	c.mu.Lock()
-	if c.loaded {
-		defer c.mu.Unlock()
-		if !time.Now().Before(c.refreshAt) {
-			// Only this caller starts the refresh. Moving refreshAt ahead now,
-			// rather than when the fetch finishes, keeps later callers from
-			// calling DoChan, each of which would add a result channel that
-			// nobody reads until the fetch completes. They get the same cached
-			// catalog either way, and load resets refreshAt when it finishes.
-			c.refreshAt = time.Now().Add(catalogRefreshInterval)
-			c.group.DoChan("", c.load)
-		}
-		return c.catalog, nil
-	}
-	fetched := c.group.DoChan("", c.load)
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case result := <-fetched:
-		if result.Err != nil {
-			return nil, result.Err
-		}
-		return result.Val.(Catalog), nil
-	}
-}
-
-func (c *catalogCache) load() (any, error) {
-	// One fetch serves every waiter, so no single caller's context applies;
-	// the fetch has its own timeout.
-	catalog, err := c.fetch(context.Background())
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if err == nil {
-		c.catalog, c.loaded = catalog, true
-	}
-	if c.loaded {
-		c.refreshAt = time.Now().Add(catalogRefreshInterval)
-	}
-	return catalog, err
 }

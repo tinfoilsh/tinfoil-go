@@ -86,13 +86,13 @@ func TestConstructorsVerifyBeforeReturning(t *testing.T) {
 		require.ErrorIs(t, err, unreachable)
 		require.Contains(t, hosts(), "enclave.example", "the enclave is verified before the client is returned")
 
-		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: testModelPins, URL: "https://gateway.example/"})
-		require.Nil(t, gw)
-		require.ErrorIs(t, err, unreachable)
-		require.Equal(t, []string{"gateway.example"}, hosts(), "the catalog is fetched before the client is returned")
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: "https://gateway.example/"})
+		require.NoError(t, err)
+		require.Empty(t, hosts(), "a gateway client is built without network I/O")
+		require.Empty(t, gw.Replicas())
 
 		catalog := Catalog{"pinned": {Repo: "tinfoilsh/pinned", Hosts: []string{"replica.example"}}}
-		gw, err = NewGatewayHTTPClient(context.Background(), &GatewayOptions{
+		gw, err = NewGatewayHTTPClient(&GatewayOptions{
 			Catalog: func() Catalog { return catalog },
 			ModelPins: map[string]ModelPin{
 				"pinned": {Repo: "tinfoilsh/pinned@v1"},
@@ -256,7 +256,7 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 		"unpinned": {Repo: "tinfoilsh/unpinned", Hosts: []string{"b.example"}},
 		"project":  {Project: "tinfoil-inference/project", Hosts: []string{"c.example"}},
 	}
-	gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{
 		Catalog: func() Catalog { return catalog },
 		ModelPins: map[string]ModelPin{
 			"pinned": {Project: "tinfoil-inference/pinned@v1"},
@@ -266,9 +266,6 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Equal(t, "https://inference-gateway.tinfoil.sh/", gw.BaseURL())
-	models, err := gw.Models(context.Background())
-	require.NoError(t, err)
-	require.Equal(t, []string{"legacy", "pinned", "project"}, models)
 	_, err = gw.EnsureVerified(context.Background(), "unpinned")
 	require.ErrorIs(t, err, ErrConfiguration, "a model that the catalog lists with a repository alone and that has no pin is refused")
 	resp, err := gw.Post(gw.BaseURL()+"v1/chat/completions", "application/json", strings.NewReader(`{"model":"unpinned"}`))
@@ -277,10 +274,6 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	}
 	require.ErrorIs(t, err, ErrConfiguration, "a request for an unpinned model is refused")
 	require.Empty(t, gw.Replicas(), "no replica is verified before it is used, and none for an unpinned model")
-	canceled, cancel := context.WithCancel(context.Background())
-	cancel()
-	_, err = gw.Models(canceled)
-	require.ErrorIs(t, err, context.Canceled, "a canceled context fails even with the catalog at hand")
 }
 
 func TestNewGatewayHTTPClientRejectsInvalidOptions(t *testing.T) {
@@ -297,7 +290,7 @@ func TestNewGatewayHTTPClientRejectsInvalidOptions(t *testing.T) {
 		"invalid pin policy":                {ModelPins: map[string]ModelPin{"m": {Repo: "tinfoilsh/m", Policy: &verify.Policy{FreshnessMaxAge: -1}}}, Catalog: catalog},
 	} {
 		t.Run(name, func(t *testing.T) {
-			gw, err := NewGatewayHTTPClient(t.Context(), opts)
+			gw, err := NewGatewayHTTPClient(opts)
 			require.Nil(t, gw)
 			require.ErrorIs(t, err, ErrConfiguration)
 		})
@@ -435,7 +428,7 @@ func TestLiveVerificationCheck(t *testing.T) {
 	t.Run("the gateway skips a rejected replica", func(t *testing.T) {
 		check, keys := recorder(func(seen int) bool { return seen == 1 })
 		catalog, model := replicatedCatalog(t)
-		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
 		require.NoError(t, err)
 		verified, err := gw.EnsureVerified(context.Background(), model)
 		require.NoError(t, err)
@@ -449,7 +442,7 @@ func TestLiveVerificationCheck(t *testing.T) {
 	t.Run("the gateway checks each replica once", func(t *testing.T) {
 		check, keys := recorder(func(int) bool { return true })
 		catalog, model := replicatedCatalog(t)
-		gw, err := NewGatewayHTTPClient(context.Background(), &GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: pinsOf(catalog, model), Catalog: func() Catalog { return catalog }, VerificationCheck: check})
 		require.NoError(t, err)
 		_, err = gw.EnsureVerified(context.Background(), model)
 		require.ErrorIs(t, err, rejection)
@@ -531,7 +524,7 @@ func TestURLOptionsRefuseUserInfoQueryAndFragment(t *testing.T) {
 			r, err := NewRouterHTTPClient(t.Context(), &RouterOptions{Transport: EHBP{ProxyURL: rawURL}})
 			require.Nil(t, r)
 			requireRefused(t, err, "invalid proxy URL:")
-			gw, err := NewGatewayHTTPClient(t.Context(), &GatewayOptions{ModelPins: testModelPins, URL: rawURL, Catalog: func() Catalog { return Catalog{} }})
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: rawURL, Catalog: func() Catalog { return Catalog{} }})
 			require.Nil(t, gw)
 			requireRefused(t, err, "invalid base URL:")
 		})
@@ -547,7 +540,7 @@ func TestURLOptionsWithAPathAreAccepted(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, proxyURL+"v1/", oc.BaseURL(), "OpenAI clients send to v1/ under the proxy URL")
 	}
-	gw, err := unverifiedGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: "https://gateway.example/custom/", Catalog: func() Catalog { return Catalog{} }})
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, URL: "https://gateway.example/custom/", Catalog: func() Catalog { return Catalog{} }})
 	require.NoError(t, err)
 	require.Equal(t, "https://gateway.example/custom/", gw.BaseURL())
 	oc, err := NewOpenAIClient(gw)
@@ -635,7 +628,7 @@ func TestEnclaveHTTPClientRefusesOtherOrigins(t *testing.T) {
 }
 
 func TestGatewayHTTPClientRefusesOtherOrigins(t *testing.T) {
-	gw, err := NewGatewayHTTPClient(t.Context(), &GatewayOptions{ModelPins: testModelPins, Catalog: func() Catalog { return Catalog{} }})
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{ModelPins: testModelPins, Catalog: func() Catalog { return Catalog{} }})
 	require.NoError(t, err)
 	_, err = gw.Get("https://elsewhere.example/v1/models")
 	require.ErrorIs(t, err, ErrConfiguration)
