@@ -59,7 +59,7 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 // GetWithHeader fetches target as Get does, and also returns the headers of a
 // successful response.
 func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
-	return GetWithRequestHeader(ctx, target, nil, limit, what)
+	return get(ctx, target, nil, RefuseInsecureRedirects, limit, what)
 }
 
 // StatusError is the cause of the network error that a fetch reports for a
@@ -75,8 +75,16 @@ func (e *StatusError) Error() string {
 }
 
 // GetWithRequestHeader fetches target as GetWithHeader does, with the fields
-// of request added to the request's headers.
+// of request added to the request's headers. Those may carry a credential,
+// so it follows no redirect: one is a network error, and nothing is sent to
+// its target.
 func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, error) {
+	return get(ctx, target, request, refuseRedirects, limit, what)
+}
+
+// get fetches target with the fields of request added to the request's
+// headers, and follows the redirects that checkRedirect accepts.
+func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, limit int, what string) ([]byte, http.Header, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
@@ -110,7 +118,7 @@ func GetWithRequestHeader(ctx context.Context, target string, request http.Heade
 		defer transport.CloseIdleConnections()
 		client.Transport = transport
 	}
-	client.CheckRedirect = RefuseInsecureRedirects
+	client.CheckRedirect = checkRedirect
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, errs.Interrupted(ctx, err)
@@ -142,6 +150,11 @@ func RefuseInsecureRedirects(req *http.Request, via []*http.Request) error {
 		return errors.New("stopped after 10 redirects")
 	}
 	return nil
+}
+
+// refuseRedirects is an http.Client CheckRedirect that refuses every redirect.
+func refuseRedirects(req *http.Request, _ []*http.Request) error {
+	return fmt.Errorf("refusing redirect to %s", req.URL.Redacted())
 }
 
 // URL returns where the attestation document of host is fetched with nonce:

@@ -299,6 +299,33 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	require.ErrorIs(t, err, errs.ErrConfiguration)
 }
 
+// The request for a replica carries the caller's credential, so a redirect of
+// it is not followed, to another origin or to the gateway's own.
+func TestFetchReplicaFollowsNoRedirect(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	const asked = "https://gateway.example/replica-attestation"
+	for _, location := range []string{"https://elsewhere.example/replica-attestation", "https://gateway.example/elsewhere", "/elsewhere"} {
+		var sent []string
+		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			target := *req.URL
+			target.RawQuery = ""
+			sent = append(sent, target.String())
+			if target.String() == asked {
+				resp := newResponse(http.StatusFound, "")
+				resp.Header.Set("Location", location)
+				return resp, nil
+			}
+			resp := newResponse(http.StatusOK, "document")
+			resp.Header.Set(sealHeader, "label")
+			return resp, nil
+		})
+		_, _, _, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key"}, "prefix", []byte(strings.Repeat("n", 32)), nil)
+		require.ErrorIs(t, err, errs.ErrNetwork, location)
+		require.Equal(t, []string{asked}, sent, "nothing is sent to %s", location)
+	}
+}
+
 func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	rs := &routes{}
 	c := caller{model: "m"}
