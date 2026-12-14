@@ -348,3 +348,33 @@ func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	}
 	require.Len(t, rs.known, maxCallers, "a new caller takes the place of one other, not of all")
 }
+
+// Two answers for one caller may name one label under different repositories,
+// which makes two replicas: each is tried once, under its own.
+func TestReplicasThatShareALabelAreEachTriedOnce(t *testing.T) {
+	g := newRoutedGateway("another")
+	var tried []string
+	build := g.build
+	g.build = func(r replica) (*verifiedReplicaTransport, error) {
+		rt, err := build(r)
+		ensureVerified := rt.ensureVerified
+		rt.ensureVerified = func(ctx context.Context) (*verify.VerificationReport, error) {
+			tried = append(tried, r.ref)
+			if r.ref == "tinfoilsh/earlier" {
+				return nil, errs.Attestation(errors.New("replica does not verify"))
+			}
+			return ensureVerified(ctx)
+		}
+		return rt, err
+	}
+	c := caller{model: sealTestModel, authorization: "Bearer one"}
+	earlier := replica{host: "shared", ref: "tinfoilsh/earlier", model: sealTestModel}
+	later := replica{host: "shared", ref: "tinfoilsh/test", model: sealTestModel}
+	g.routes.learn(c, earlier)
+	g.routes.learn(c, later)
+
+	require.Equal(t, "shared", g.request(t, "Bearer one", "prefix"))
+	require.Equal(t, []string{earlier.ref, later.ref}, tried, "the second replica is tried, and the first only once")
+	require.Empty(t, g.picks, "the second replica verifies, so the gateway is asked for no other")
+	require.Equal(t, []replica{later}, g.routes.of(c), "only the replica that failed is forgotten")
+}

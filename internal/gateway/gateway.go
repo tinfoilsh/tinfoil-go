@@ -570,7 +570,10 @@ func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (rep
 		labels[i] = r.host
 	}
 	for _, label := range rank(labels, prefix, t.reroutedHost(prefix)) {
-		r := known[slices.Index(labels, label)]
+		// Replicas that share a label are each taken once.
+		i := slices.Index(labels, label)
+		r := known[i]
+		known, labels = slices.Delete(known, i, i+1), slices.Delete(labels, i, i+1)
 		rt, _, err := t.verified(ctx, r)
 		if err == nil {
 			return r, rt, nil
