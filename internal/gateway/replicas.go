@@ -5,8 +5,9 @@ import (
 	"sync"
 )
 
-// maxReplicas is how many replicas a transport keeps a transport of, and with
-// it a verification and connections, whichever callers they serve.
+// maxReplicas is how many replicas a Transport keeps, each with its
+// transport, its verification and its connections, whichever callers it
+// serves.
 const maxReplicas = 256
 
 // keptReplica is a replica in a replicaTable, with its transport.
