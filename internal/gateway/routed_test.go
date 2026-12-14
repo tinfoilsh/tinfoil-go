@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -341,7 +343,7 @@ func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	only := caller{model: "one"}
 	rs.learn(only, replica{host: "r"})
 	rs.forget(only, replica{host: "r"})
-	require.NotContains(t, rs.known, only, "a caller without a replica left takes no place in the table")
+	require.NotContains(t, rs.known, only.key(), "a caller without a replica left takes no place in the table")
 
 	for i := range maxCallers {
 		rs.learn(caller{model: "m", authorization: strings.Repeat("k", i+1)}, replica{host: "r"})
@@ -377,4 +379,22 @@ func TestReplicasThatShareALabelAreEachTriedOnce(t *testing.T) {
 	require.Equal(t, []string{earlier.ref, later.ref}, tried, "the second replica is tried, and the first only once")
 	require.Empty(t, g.picks, "the second replica verifies, so the gateway is asked for no other")
 	require.Equal(t, []replica{later}, g.routes.of(c), "only the replica that failed is forgotten")
+}
+
+// Each credential has its own replicas, kept under a digest of the
+// Authorization header and never under the header.
+func TestCallersAreKeptUnderADigestOfTheirCredential(t *testing.T) {
+	g := newRoutedGateway("first", "second")
+	for range 2 {
+		require.Equal(t, "first", g.request(t, "Bearer one", ""))
+		require.Equal(t, "second", g.request(t, "Bearer two", ""))
+	}
+	require.Len(t, g.picks, 2, "each credential keeps the replica that the gateway named for it")
+	require.Equal(t, []string{"Bearer one", "Bearer two"}, []string{g.picks[0].caller.authorization, g.picks[1].caller.authorization}, "the request for a replica carries its own credential")
+
+	require.Len(t, g.routes.known, 2)
+	require.Contains(t, g.routes.known, callerKey{sealTestModel, sha256.Sum256([]byte("Bearer one"))})
+	for key := range g.routes.known {
+		require.NotContains(t, fmt.Sprintf("%s", key), "Bearer", "no key holds the header")
+	}
 }
