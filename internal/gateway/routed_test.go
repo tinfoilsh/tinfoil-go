@@ -235,6 +235,15 @@ func TestARequestForTheModelListGoesToTheGatewayAsItIs(t *testing.T) {
 	}
 	require.Len(t, listed, 2, "any other request goes to a replica")
 	require.Equal(t, []string{"first", "first", "first"}, g.sent)
+
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", strings.NewReader(`{"input":"private"}`))
+	require.NoError(t, err)
+	req.Header.Set(modelHeader, sealTestModel)
+	resp, err := g.RoundTrip(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Len(t, listed, 2, "a body is never sent to the gateway as it is")
+	require.Len(t, g.sent, 4, "a request for the model list that carries a body goes to a replica")
 }
 
 func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
