@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"mime"
 	"mime/multipart"
@@ -237,21 +238,41 @@ type Transport struct {
 	routes   *routes
 	policy   gatewayPolicy
 	secret   string
-	enclaves sync.Map // replica to *verifiedReplicaTransport
+	enclaves replicaTable
 	mu       sync.Mutex
 	rerouted map[string]string // cache prefix to host
 }
 
+// enclave returns r's transport, which counts as a use of r. It builds the
+// transport of a replica that the transport does not keep, and gives up the
+// replica used least recently once it keeps more than maxReplicas.
 func (t *Transport) enclave(r replica) (*verifiedReplicaTransport, error) {
-	if rt, ok := t.enclaves.Load(r); ok {
-		return rt.(*verifiedReplicaTransport), nil
+	if rt, ok := t.enclaves.load(r); ok {
+		return rt, nil
 	}
 	rt, err := t.build(r)
 	if err != nil {
 		return nil, err
 	}
-	actual, _ := t.enclaves.LoadOrStore(r, rt)
-	return actual.(*verifiedReplicaTransport), nil
+	actual, last := t.enclaves.loadOrStore(r, rt)
+	if last != nil {
+		t.giveUp(last)
+	}
+	return actual, nil
+}
+
+// giveUp forgets, for every caller, a replica that the transport no longer
+// keeps: the replica leaves each caller's replicas, the prefixes that were
+// moved to its host are forgotten, and the idle connections that its
+// transport owns are closed. A later request for it verifies it again.
+func (t *Transport) giveUp(last *keptReplica) {
+	if t.routes != nil {
+		t.routes.drop(last.replica)
+	}
+	t.mu.Lock()
+	maps.DeleteFunc(t.rerouted, func(_, host string) bool { return host == last.replica.host })
+	t.mu.Unlock()
+	last.transport.CloseIdleConnections()
 }
 
 // verified returns r's transport once r's replica verifies under ctx, so a
@@ -302,13 +323,12 @@ type ReplicaVerification struct {
 	LastAttempt VerificationAttempt
 }
 
-// Replicas returns an entry for each replica that the transport has tried to
-// verify, failed replicas included, without verifying anything.
+// Replicas returns an entry for each replica that the transport keeps and has
+// tried to verify, failed replicas included, without verifying anything.
 func (t *Transport) Replicas() []ReplicaVerification {
 	results := []ReplicaVerification{}
-	t.enclaves.Range(func(key, value any) bool {
-		r := key.(replica)
-		rt := value.(*verifiedReplicaTransport)
+	for _, kept := range t.enclaves.all() {
+		r, rt := kept.replica, kept.transport
 		// Read Current first: an attempt that completes in between then
 		// shows as the last attempt, which can only be newer than Current.
 		current := rt.currentVerification()
@@ -321,8 +341,7 @@ func (t *Transport) Replicas() []ReplicaVerification {
 			slices.Sort(models)
 			results = append(results, ReplicaVerification{Host: r.host, Models: models, Reference: r.ref, PinnedModel: r.model, Current: current, LastAttempt: VerificationAttempt{Report: report, Err: err}})
 		}
-		return true
-	})
+	}
 	slices.SortFunc(results, func(a, b ReplicaVerification) int {
 		return cmp.Or(strings.Compare(a.Host, b.Host),
 			strings.Compare(a.Reference, b.Reference), strings.Compare(a.PinnedModel, b.PinnedModel))
@@ -538,9 +557,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // listsModels reports whether req asks for the model list. Such a request
 // names no model to pick a replica of and has no body to seal: the gateway
-// answers it itself, as a router answers it on the router route.
+// answers it itself, as a router answers it on the router route. A request
+// that carries a body is sealed to a replica like any other.
 func listsModels(req *http.Request) bool {
-	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, modelsPath)
+	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, modelsPath) && (req.Body == nil || req.Body == http.NoBody)
 }
 
 // candidate returns a verified replica for c's request with prefix, and the
@@ -572,7 +592,10 @@ func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (rep
 		labels[i] = r.host
 	}
 	for _, label := range rank(labels, prefix, t.reroutedHost(prefix)) {
-		r := known[slices.Index(labels, label)]
+		// Replicas that share a label are each taken once.
+		i := slices.Index(labels, label)
+		r := known[i]
+		known, labels = slices.Delete(known, i, i+1), slices.Delete(labels, i, i+1)
 		rt, _, err := t.verified(ctx, r)
 		if err == nil {
 			return r, rt, nil

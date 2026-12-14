@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -38,6 +39,18 @@ const (
 // under one Authorization header.
 type caller struct{ model, authorization string }
 
+// callerKey is what a transport keeps a caller's replicas under. A digest
+// stands for the Authorization header, which goes with the caller's request
+// for a replica and is not kept.
+type callerKey struct {
+	model         string
+	authorization [sha256.Size]byte
+}
+
+func (c caller) key() callerKey {
+	return callerKey{model: c.model, authorization: sha256.Sum256([]byte(c.authorization))}
+}
+
 // routes is what a transport knows of a gateway that picks replicas itself:
 // for each caller, the replicas that the gateway named and that verified. The
 // gateway names a replica by a label, which stands where a catalog's host
@@ -50,7 +63,7 @@ type routes struct {
 	pick func(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error)
 
 	mu    sync.Mutex
-	known map[caller][]replica
+	known map[callerKey][]replica
 }
 
 func newRoutes(baseURL string) *routes {
@@ -65,20 +78,21 @@ func newRoutes(baseURL string) *routes {
 func (rs *routes) of(c caller) []replica {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	return slices.Clone(rs.known[c])
+	return slices.Clone(rs.known[c.key()])
 }
 
 // learn adds r to the replicas known for c. A full table gives up one other
 // caller's replicas, and a caller's full list its oldest.
 func (rs *routes) learn(c caller, r replica) {
+	key := c.key()
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	known := rs.known[c]
+	known := rs.known[key]
 	if slices.Contains(known, r) {
 		return
 	}
 	if rs.known == nil {
-		rs.known = map[caller][]replica{}
+		rs.known = map[callerKey][]replica{}
 	}
 	if known == nil && len(rs.known) >= maxCallers {
 		for other := range rs.known {
@@ -89,19 +103,36 @@ func (rs *routes) learn(c caller, r replica) {
 	if len(known) >= maxCallerReplicas {
 		known = known[1:]
 	}
-	rs.known[c] = append(slices.Clone(known), r)
+	rs.known[key] = append(slices.Clone(known), r)
 }
 
 // forget drops r from the replicas known for c.
 func (rs *routes) forget(c caller, r replica) {
+	key := c.key()
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
-	rest := slices.DeleteFunc(slices.Clone(rs.known[c]), func(known replica) bool { return known == r })
+	rs.remove(key, r)
+}
+
+// drop drops r from the replicas known for every caller.
+func (rs *routes) drop(r replica) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for key, known := range rs.known {
+		if slices.Contains(known, r) {
+			rs.remove(key, r)
+		}
+	}
+}
+
+// remove drops r from the replicas known under key, with rs.mu held.
+func (rs *routes) remove(key callerKey, r replica) {
+	rest := slices.DeleteFunc(slices.Clone(rs.known[key]), func(known replica) bool { return known == r })
 	if len(rest) == 0 {
-		delete(rs.known, c)
+		delete(rs.known, key)
 		return
 	}
-	rs.known[c] = rest
+	rs.known[key] = rest
 }
 
 // fetchReplica asks the gateway at baseURL for a replica for c's request with

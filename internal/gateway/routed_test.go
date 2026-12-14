@@ -2,8 +2,10 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
 // pickCall is one request for a replica that a routedGateway received, for
@@ -283,6 +286,15 @@ func TestARequestForTheModelListGoesToTheGatewayAsItIs(t *testing.T) {
 	}
 	require.Len(t, listed, 2, "any other request goes to a replica")
 	require.Equal(t, []string{"first", "first", "first"}, g.sent)
+
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/models", strings.NewReader(`{"input":"private"}`))
+	require.NoError(t, err)
+	req.Header.Set(modelHeader, sealTestModel)
+	resp, err := g.RoundTrip(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Len(t, listed, 2, "a body is never sent to the gateway as it is")
+	require.Len(t, g.sent, 4, "a request for the model list that carries a body goes to a replica")
 }
 
 func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
@@ -347,6 +359,40 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	require.ErrorIs(t, err, errs.ErrConfiguration)
 }
 
+// The request for a replica carries the caller's credential, so a redirect of
+// it is not followed, to another origin or to the gateway's own.
+func TestFetchReplicaFollowsNoRedirect(t *testing.T) {
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	for _, kind := range []struct {
+		asked string
+		nonce []byte
+	}{
+		{"https://gateway.example/replica-attestation", []byte(strings.Repeat("n", document.NonceSize))},
+		{"https://gateway.example/replica-attestation/timestamped", nil},
+	} {
+		for _, location := range []string{"https://elsewhere.example/replica-attestation", "https://gateway.example/elsewhere", "/elsewhere"} {
+			var sent []string
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				target := *req.URL
+				target.RawQuery = ""
+				sent = append(sent, target.String())
+				if target.String() == kind.asked {
+					resp := newResponse(http.StatusFound, "")
+					resp.Header.Set("Location", location)
+					return resp, nil
+				}
+				resp := newResponse(http.StatusOK, "document")
+				resp.Header.Set(sealHeader, "label")
+				return resp, nil
+			})
+			_, _, _, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key"}, "prefix", kind.nonce, nil)
+			require.ErrorIs(t, err, errs.ErrNetwork, "%s to %s", kind.asked, location)
+			require.Equal(t, []string{kind.asked}, sent, "nothing is sent to %s", location)
+		}
+	}
+}
+
 func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	rs := &routes{}
 	c := caller{model: "m"}
@@ -362,10 +408,58 @@ func TestRoutesKeepABoundedNumberOfCallersAndReplicas(t *testing.T) {
 	only := caller{model: "one"}
 	rs.learn(only, replica{host: "r"})
 	rs.forget(only, replica{host: "r"})
-	require.NotContains(t, rs.known, only, "a caller without a replica left takes no place in the table")
+	require.NotContains(t, rs.known, only.key(), "a caller without a replica left takes no place in the table")
 
 	for i := range maxCallers {
 		rs.learn(caller{model: "m", authorization: strings.Repeat("k", i+1)}, replica{host: "r"})
 	}
 	require.Len(t, rs.known, maxCallers, "a new caller takes the place of one other, not of all")
+}
+
+// Two answers for one caller may name one label under different repositories,
+// which makes two replicas: each is tried once, under its own.
+func TestReplicasThatShareALabelAreEachTriedOnce(t *testing.T) {
+	g := newRoutedGateway("another")
+	var tried []string
+	build := g.build
+	g.build = func(r replica) (*verifiedReplicaTransport, error) {
+		rt, err := build(r)
+		ensureVerified := rt.ensureVerified
+		rt.ensureVerified = func(ctx context.Context) (*verify.VerificationReport, error) {
+			tried = append(tried, r.ref)
+			if r.ref == "tinfoilsh/earlier" {
+				return nil, errs.Attestation(errors.New("replica does not verify"))
+			}
+			return ensureVerified(ctx)
+		}
+		return rt, err
+	}
+	c := caller{model: sealTestModel, authorization: "Bearer one"}
+	earlier := replica{host: "shared", ref: "tinfoilsh/earlier", model: sealTestModel}
+	later := replica{host: "shared", ref: "tinfoilsh/test", model: sealTestModel}
+	g.routes.learn(c, earlier)
+	g.routes.learn(c, later)
+
+	require.Equal(t, "shared", g.request(t, "Bearer one", "prefix"))
+	require.Equal(t, []string{earlier.ref, later.ref}, tried, "the second replica is tried, and the first only once")
+	require.Empty(t, g.picks, "the second replica verifies, so the gateway is asked for no other")
+	require.Equal(t, []replica{later}, g.routes.of(c), "only the replica that failed is forgotten")
+}
+
+// Each credential has its own replicas, kept under a digest of the
+// Authorization header and never under the header.
+func TestCallersAreKeptUnderADigestOfTheirCredential(t *testing.T) {
+	g := newRoutedGateway("first", "second")
+	for range 2 {
+		require.Equal(t, "first", g.request(t, "Bearer one", ""))
+		require.Equal(t, "second", g.request(t, "Bearer two", ""))
+	}
+	require.Len(t, g.picks, 2, "each credential keeps the replica that the gateway named for it")
+	require.Equal(t, []string{"Bearer one", "Bearer two"}, []string{g.picks[0].caller.authorization, g.picks[1].caller.authorization}, "the request for a replica carries its own credential")
+
+	require.Len(t, g.routes.known, 2)
+	require.Contains(t, g.routes.known, callerKey{sealTestModel, sha256.Sum256([]byte("Bearer one"))})
+	for key := range g.routes.known {
+		require.NotContains(t, fmt.Sprintf("%s", key), "Bearer", "no key holds the header")
+	}
 }
