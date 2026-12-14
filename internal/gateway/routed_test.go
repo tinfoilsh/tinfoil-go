@@ -20,6 +20,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/verify"
+	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
 // pickCall is one request for a replica that a routedGateway received, for
@@ -363,25 +364,32 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 func TestFetchReplicaFollowsNoRedirect(t *testing.T) {
 	original := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = original })
-	const asked = "https://gateway.example/replica-attestation"
-	for _, location := range []string{"https://elsewhere.example/replica-attestation", "https://gateway.example/elsewhere", "/elsewhere"} {
-		var sent []string
-		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			target := *req.URL
-			target.RawQuery = ""
-			sent = append(sent, target.String())
-			if target.String() == asked {
-				resp := newResponse(http.StatusFound, "")
-				resp.Header.Set("Location", location)
+	for _, kind := range []struct {
+		asked string
+		nonce []byte
+	}{
+		{"https://gateway.example/replica-attestation", []byte(strings.Repeat("n", document.NonceSize))},
+		{"https://gateway.example/replica-attestation/timestamped", nil},
+	} {
+		for _, location := range []string{"https://elsewhere.example/replica-attestation", "https://gateway.example/elsewhere", "/elsewhere"} {
+			var sent []string
+			http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				target := *req.URL
+				target.RawQuery = ""
+				sent = append(sent, target.String())
+				if target.String() == kind.asked {
+					resp := newResponse(http.StatusFound, "")
+					resp.Header.Set("Location", location)
+					return resp, nil
+				}
+				resp := newResponse(http.StatusOK, "document")
+				resp.Header.Set(sealHeader, "label")
 				return resp, nil
-			}
-			resp := newResponse(http.StatusOK, "document")
-			resp.Header.Set(sealHeader, "label")
-			return resp, nil
-		})
-		_, _, _, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key"}, "prefix", []byte(strings.Repeat("n", 32)), nil)
-		require.ErrorIs(t, err, errs.ErrNetwork, location)
-		require.Equal(t, []string{asked}, sent, "nothing is sent to %s", location)
+			})
+			_, _, _, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key"}, "prefix", kind.nonce, nil)
+			require.ErrorIs(t, err, errs.ErrNetwork, "%s to %s", kind.asked, location)
+			require.Equal(t, []string{kind.asked}, sent, "nothing is sent to %s", location)
+		}
 	}
 }
 
