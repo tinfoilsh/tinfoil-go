@@ -73,8 +73,9 @@ func TestGatewayEndpointsJoinUnderItsURL(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				require.NotEmpty(t, fetched)
-				for _, u := range fetched {
-					require.True(t, strings.HasPrefix(u, tc.root+"replica-attestation?nonce="), "the gateway is asked for a replica under its URL: %s", u)
+				for i, u := range fetched {
+					want := []string{"replica-attestation/timestamped", "replica-attestation?nonce="}[i%2]
+					require.True(t, strings.HasPrefix(u, tc.root+want), "the gateway is asked for a replica under its URL, by a timestamped document and then by a nonce: %s", u)
 				}
 				fetched = nil
 				mu.Unlock()

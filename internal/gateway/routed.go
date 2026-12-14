@@ -19,6 +19,9 @@ import (
 
 const (
 	replicaAttestationPath = "replica-attestation"
+	// timestampedReplicaAttestationPath asks for the replica's timestamped
+	// document, which answers no nonce.
+	timestampedReplicaAttestationPath = replicaAttestationPath + "/timestamped"
 	// modelsPath ends the path of a request for the model list.
 	modelsPath    = "/models"
 	projectHeader = "X-Tinfoil-Project"
@@ -55,7 +58,8 @@ func (c caller) key() callerKey {
 type routes struct {
 	// pick asks the gateway for a replica for c's request with prefix, and
 	// returns its label, what the gateway says to verify it against and its
-	// attestation document for nonce.
+	// attestation document for nonce, or its timestamped document when
+	// nonce is nil.
 	pick func(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error)
 
 	mu    sync.Mutex
@@ -134,26 +138,33 @@ func (rs *routes) remove(key callerKey, r replica) {
 // fetchReplica asks the gateway at baseURL for a replica for c's request with
 // prefix, leaving out the replicas labelled in exclude, and returns the
 // replica's label, the repository and project to verify it against, and its
-// attestation document for nonce. All of it is untrusted. A model that the
+// attestation document for nonce, or its timestamped document when nonce is
+// nil. All of it is untrusted. A model that the
 // gateway does not serve is a configuration error, and any other failure a
 // network error, except a cancelled ctx, whose error is returned as it is.
 func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error) {
-	if len(nonce) != document.NonceSize {
+	if nonce != nil && len(nonce) != document.NonceSize {
 		return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
 	}
 	u, err := fetch.ParseBaseURL(baseURL)
 	if err != nil {
 		return "", CatalogEntry{}, nil, errs.Configuration(err)
 	}
-	u = u.JoinPath(replicaAttestationPath)
-	u.RawQuery = "nonce=" + hex.EncodeToString(nonce)
+	var query []string
+	if nonce == nil {
+		u = u.JoinPath(timestampedReplicaAttestationPath)
+	} else {
+		u = u.JoinPath(replicaAttestationPath)
+		query = append(query, "nonce="+hex.EncodeToString(nonce))
+	}
 	if len(exclude) > 0 {
 		escaped := make([]string, len(exclude))
 		for i, label := range exclude {
 			escaped[i] = url.QueryEscape(label)
 		}
-		u.RawQuery += "&exclude=" + strings.Join(escaped, ",")
+		query = append(query, "exclude="+strings.Join(escaped, ","))
 	}
+	u.RawQuery = strings.Join(query, "&")
 	request := http.Header{}
 	request.Set(modelHeader, c.model)
 	if c.authorization != "" {

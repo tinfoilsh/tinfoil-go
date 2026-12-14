@@ -86,6 +86,38 @@ func TestVerifyDocument(t *testing.T) {
 	require.ErrorIs(t, err, errs.ErrConfiguration, "a short nonce")
 }
 
+// VerifyTimestampedDocument verifies the document that it is given by the
+// time that it binds, and takes none that answers a nonce.
+func TestVerifyTimestampedDocument(t *testing.T) {
+	e, err := New(Config{Host: "enclave.example", Pin: verify.Pin{Repo: "org/repo"}, FetchAttestation: func(context.Context, string, []byte) ([]byte, error) {
+		t.Error("VerifyTimestampedDocument fetches nothing")
+		return nil, errors.New("unexpected fetch")
+	}})
+	require.NoError(t, err)
+	quote := func([64]byte) (string, []byte, error) { return document.SEVSNPReportV1Format, []byte("quote"), nil }
+	build := func(in document.BuildInput) []byte {
+		in.CollateralFormat = collateral.FormatV3
+		raw, err := document.Build(in, quote)
+		require.NoError(t, err)
+		return raw
+	}
+
+	_, err = e.VerifyTimestampedDocument(build(document.BuildInput{IssuedAt: time.Now()}))
+	require.ErrorIs(t, err, errs.ErrAttestation, "the document is verified")
+	require.NotContains(t, err.Error(), "issued at")
+	var rejected *verify.VerificationError
+	require.ErrorAs(t, err, &rejected)
+	require.Equal(t, "enclave.example", rejected.Report.Metadata.Host, "the report names the enclave")
+
+	_, err = e.VerifyTimestampedDocument(build(document.BuildInput{IssuedAt: time.Now().Add(-verify.TimestampedMaxAge - time.Minute)}))
+	require.ErrorIs(t, err, errs.ErrAttestation)
+	require.ErrorContains(t, err, "document was issued at")
+
+	_, err = e.VerifyTimestampedDocument(build(document.BuildInput{Nonce: make([]byte, document.NonceSize)}))
+	require.ErrorIs(t, err, errs.ErrAttestation)
+	require.ErrorContains(t, err, "issued_at")
+}
+
 func TestLiveVerify(t *testing.T) {
 	testutil.RequireLive(t, enclaveEnvVar, repoEnvVar)
 	client, err := New(Config{Host: os.Getenv(enclaveEnvVar), Pin: verify.Pin{Repo: os.Getenv(repoEnvVar)}})

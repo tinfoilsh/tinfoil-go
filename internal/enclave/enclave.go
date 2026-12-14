@@ -142,6 +142,17 @@ func (e *Enclave) VerifyDocument(doc, nonce []byte) (*verify.VerificationReport,
 	})
 }
 
+// VerifyTimestampedDocument is VerifyDocument for a timestamped document,
+// which answers no nonce and is fresh by the time that it binds.
+func (e *Enclave) VerifyTimestampedDocument(doc []byte) (*verify.VerificationReport, error) {
+	return e.verify(0, nil, func() (*verify.VerificationReport, error) {
+		if err := fetch.CheckHost(e.host); err != nil {
+			return nil, errs.Configuration(err)
+		}
+		return bindable(e.verifier.VerifyV3Timestamped(doc, e.pin))
+	})
+}
+
 // verify runs obtain, which fetches or is given a document and verifies it,
 // checks its result, and retries a failure up to retries times.
 func (e *Enclave) verify(retries int, retried func(error), obtain func() (*verify.VerificationReport, error)) (*verify.VerificationReport, error) {
@@ -257,7 +268,12 @@ func (e *Enclave) verifyDocument(docBytes, nonce []byte) (*verify.VerificationRe
 	if err := fetch.CheckTarget(e.host, nonce); err != nil {
 		return nil, errs.Configuration(err)
 	}
-	verified, err := e.verifier.VerifyV3(docBytes, nonce, e.pin)
+	return bindable(e.verifier.VerifyV3(docBytes, nonce, e.pin))
+}
+
+// bindable passes on a verification whose keys a transport can bind traffic
+// to.
+func bindable(verified *verify.VerificationReport, err error) (*verify.VerificationReport, error) {
 	if err != nil {
 		return nil, fromVerify(err)
 	}
