@@ -75,6 +75,12 @@ The freshness checks cannot be skipped: an archived document must keep the
 freshness witnesses and approvals it carried, and `VerifyV3At` judges them at
 that instant like everything else.
 
+A timestamped document binds the enclave's time in place of a caller's nonce,
+so one document can serve every caller. `VerifyV3Timestamped` verifies one, and
+rejects it unless that time lies within `TimestampedMaxAge` before and
+`TimestampedMaxAhead` after the verifier's clock. Its freshness therefore rests
+on the enclave's clock and on the verifier's own, where a nonce needs neither.
+
 ```go
 import "github.com/tinfoilsh/tinfoil-go/verify"
 
@@ -125,7 +131,8 @@ config := &tls.Config{
 
 The report's `VerifiedFacts` cannot be changed: their
 accessors return copies. Only verification creates them, so `VerifiedFacts`
-that hold data always came from `VerifyV3` or `VerifyV3At`. To test code that
+that hold data always came from `VerifyV3`, `VerifyV3At` or
+`VerifyV3Timestamped`. To test code that
 takes them, verify a captured document with `VerifyV3At` at its capture time.
 
 ### Verification reports
