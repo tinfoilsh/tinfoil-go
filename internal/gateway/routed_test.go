@@ -92,7 +92,10 @@ func newRoutedGateway(answers ...string) *routedGateway {
 			}), keyed)
 			verifyTimestamped := rt.verifyTimestamped
 			rt.verifyTimestamped = func(ctx context.Context, doc []byte) (*verify.VerificationReport, error) {
-				if g.stale[r.host] {
+				g.mu.Lock()
+				stale := g.stale[r.host]
+				g.mu.Unlock()
+				if stale {
 					return nil, errs.Attestation(errors.New("document is too old"))
 				}
 				return verifyTimestamped(ctx, doc)
