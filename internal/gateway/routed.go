@@ -107,6 +107,22 @@ func (rs *routes) forget(c caller, r replica) {
 	key := c.key()
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
+	rs.remove(key, r)
+}
+
+// drop drops r from the replicas known for every caller.
+func (rs *routes) drop(r replica) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	for key, known := range rs.known {
+		if slices.Contains(known, r) {
+			rs.remove(key, r)
+		}
+	}
+}
+
+// remove drops r from the replicas known under key, with rs.mu held.
+func (rs *routes) remove(key callerKey, r replica) {
 	rest := slices.DeleteFunc(slices.Clone(rs.known[key]), func(known replica) bool { return known == r })
 	if len(rest) == 0 {
 		delete(rs.known, key)

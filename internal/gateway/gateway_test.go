@@ -389,7 +389,7 @@ func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {
 	failure := errors.New("verification failed")
 	for _, host := range []string{"c.example", "b.example", "a.example"} {
 		verified := verifytest.NewReport(verifytest.Fields{ConfigRepo: "tinfoilsh/model"})
-		seal.enclaves.Store(replica{host: host, ref: "tinfoilsh/model"}, &verifiedReplicaTransport{
+		seal.enclaves.loadOrStore(replica{host: host, ref: "tinfoilsh/model"}, &verifiedReplicaTransport{
 			currentVerification: func() *verify.VerificationReport {
 				if host == "a.example" {
 					return verified

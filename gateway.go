@@ -218,7 +218,8 @@ func (c *GatewayHTTPClient) Reverify(ctx context.Context, model string) (*verify
 // replica's most recent attempt, as LastVerificationAttempt describes: a
 // failed attempt replaces an earlier success there, though Current keeps
 // that success while the failure leaves it valid. Reports are copies for the
-// caller to keep.
+// caller to keep. The client keeps at most 256 replicas, and gives up the
+// one that it used least recently, with its entry, for a new one.
 func (c *GatewayHTTPClient) Replicas() []ReplicaVerification {
 	return c.transport.Replicas()
 }
