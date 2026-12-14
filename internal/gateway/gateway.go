@@ -415,7 +415,9 @@ type verifiedReplicaTransport struct {
 	// verifyDocument verifies a document that was fetched for a nonce
 	// together with the replica's name.
 	verifyDocument func(ctx context.Context, doc, nonce []byte) (*verify.VerificationReport, error)
-	models         sync.Map
+	// verifyTimestamped is verifyDocument for a timestamped document.
+	verifyTimestamped func(ctx context.Context, doc []byte) (*verify.VerificationReport, error)
+	models            sync.Map
 }
 
 // newReplicaTransport sends a replica's requests through rt, and verifies
@@ -428,6 +430,7 @@ func newReplicaTransport(rt http.RoundTripper, keyed *transport.Transport) *veri
 		ensureVerified:      keyed.EnsureVerified,
 		reverify:            keyed.Reverify,
 		verifyDocument:      keyed.VerifyDocument,
+		verifyTimestamped:   keyed.VerifyTimestampedDocument,
 	}
 }
 
@@ -584,43 +587,74 @@ func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (rep
 
 // picked asks the gateway for a replica for c's request with prefix and
 // returns it once its attestation, which comes with the answer, verifies
-// under the policy resolved for the model. A replica that fails is left out
-// of the next answer, up to maxPickAttempts answers.
+// under the policy resolved for the model. It asks for the replica's
+// timestamped document first, which the gateway can answer without the
+// replica, and with a nonce when that fails in any way. A replica whose
+// answer to a nonce fails is left out of the next answer, up to
+// maxPickAttempts answers.
 func (t *Transport) picked(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
 	var exclude []string
 	var failure error
 	for range maxPickAttempts {
-		nonce, err := document.RandomNonce()
-		if err != nil {
-			return replica{}, nil, err
-		}
-		label, entry, doc, err := t.routes.pick(ctx, c, prefix, nonce, exclude)
-		if err != nil {
-			return replica{}, nil, err
-		}
-		_, r, err := t.policy.resolve(c.model, Catalog{c.model: entry})
-		if err != nil {
-			return replica{}, nil, err
-		}
-		r.host = label
-		rt, err := t.enclave(r)
-		if err != nil {
-			return replica{}, nil, err
-		}
-		// A replica that another caller's requests verified needs no more.
-		if rt.currentVerification() == nil {
-			if _, failure = rt.verifyDocument(ctx, doc, nonce); failure != nil {
-				if ctx.Err() != nil {
-					return replica{}, nil, failure
-				}
-				exclude = append(exclude, label)
-				continue
+		answer, err := t.pick(ctx, c, prefix, nil, exclude)
+		if (err != nil || answer.failure != nil) && ctx.Err() == nil {
+			nonce, nonceErr := document.RandomNonce()
+			if nonceErr != nil {
+				return replica{}, nil, nonceErr
 			}
+			answer, err = t.pick(ctx, c, prefix, nonce, exclude)
 		}
-		t.routes.learn(c, r)
-		return r, rt, nil
+		if err != nil {
+			return replica{}, nil, err
+		}
+		if failure = answer.failure; failure != nil {
+			if ctx.Err() != nil {
+				return replica{}, nil, failure
+			}
+			exclude = append(exclude, answer.replica.host)
+			continue
+		}
+		t.routes.learn(c, answer.replica)
+		return answer.replica, answer.transport, nil
 	}
 	return replica{}, nil, failure
+}
+
+// pickAnswer is a replica that the gateway named, and why its document did
+// not verify when it did not.
+type pickAnswer struct {
+	replica   replica
+	transport *verifiedReplicaTransport
+	failure   error
+}
+
+// pick asks the gateway once and verifies the replica that it names: by its
+// document for nonce, or by its timestamped document when nonce is nil.
+func (t *Transport) pick(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (pickAnswer, error) {
+	label, entry, doc, err := t.routes.pick(ctx, c, prefix, nonce, exclude)
+	if err != nil {
+		return pickAnswer{}, err
+	}
+	_, r, err := t.policy.resolve(c.model, Catalog{c.model: entry})
+	if err != nil {
+		return pickAnswer{}, err
+	}
+	r.host = label
+	rt, err := t.enclave(r)
+	if err != nil {
+		return pickAnswer{}, err
+	}
+	answer := pickAnswer{replica: r, transport: rt}
+	// A replica that another caller's requests verified needs no more.
+	if rt.currentVerification() != nil {
+		return answer, nil
+	}
+	if nonce == nil {
+		_, answer.failure = rt.verifyTimestamped(ctx, doc)
+	} else {
+		_, answer.failure = rt.verifyDocument(ctx, doc, nonce)
+	}
+	return answer, nil
 }
 
 func (t *Transport) prepare(req *http.Request) error {
