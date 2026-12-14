@@ -81,6 +81,17 @@ func (t *Transport) VerifyDocument(ctx context.Context, doc, nonce []byte) (*ver
 	return s.report.Clone(), nil
 }
 
+// VerifyTimestampedDocument is VerifyDocument for a timestamped document.
+func (t *Transport) VerifyTimestampedDocument(ctx context.Context, doc []byte) (*verify.VerificationReport, error) {
+	s, err := t.verified(ctx, true, func(e *enclave.Enclave, _ func(error)) (*verify.VerificationReport, error) {
+		return e.VerifyTimestampedDocument(doc)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return s.report.Clone(), nil
+}
+
 // CurrentVerification returns the report of the verification that requests
 // are bound to now, without I/O: the current verification while it is fresh
 // and has not been discarded or rejected, and otherwise nil.

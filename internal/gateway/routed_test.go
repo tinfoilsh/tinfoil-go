@@ -20,23 +20,32 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
-// pickCall is one request for a replica that a routedGateway received.
+// pickCall is one request for a replica that a routedGateway received, for
+// the replica's timestamped document or for its answer to a nonce.
 type pickCall struct {
-	caller  caller
-	prefix  string
-	exclude []string
+	caller      caller
+	prefix      string
+	exclude     []string
+	timestamped bool
 }
 
-// routedGateway is a transport of a gateway that picks replicas. It answers
-// the nth pick with the nth of answers, and every later one with the last.
-// Each replica verifies through a real transport unless it is in broken, and
-// answers a request as reply says, or with 204.
+// routedGateway is a transport of a gateway that picks replicas. A client
+// asks for a timestamped document first and with a nonce when that fails,
+// and both get the same answer: the nth of answers for the client's nth
+// such attempt, and the last for every later one. Each replica verifies
+// through a real transport unless it is in broken, and answers a request as
+// reply says, or with 204.
 type routedGateway struct {
 	*Transport
 	answers []string
+	// noTimestamped is a gateway that has no timestamped documents, and
+	// stale the replicas whose timestamped document does not verify.
+	noTimestamped bool
+	stale         map[string]bool
 
 	mu            sync.Mutex
 	picks         []pickCall
+	attempts      int
 	broken        map[string]bool
 	verifications map[string]int
 	sent          []string
@@ -44,14 +53,20 @@ type routedGateway struct {
 }
 
 func newRoutedGateway(answers ...string) *routedGateway {
-	g := &routedGateway{answers: answers, broken: map[string]bool{}, verifications: map[string]int{}}
+	g := &routedGateway{answers: answers, stale: map[string]bool{}, broken: map[string]bool{}, verifications: map[string]int{}}
 	g.Transport = &Transport{
 		policy: sealTestPolicy,
 		routes: &routes{pick: func(_ context.Context, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error) {
 			g.mu.Lock()
 			defer g.mu.Unlock()
-			g.picks = append(g.picks, pickCall{c, prefix, slices.Clone(exclude)})
-			label := g.answers[min(len(g.picks), len(g.answers))-1]
+			g.picks = append(g.picks, pickCall{c, prefix, slices.Clone(exclude), nonce == nil})
+			if nonce == nil {
+				g.attempts++
+				if g.noTimestamped {
+					return "", CatalogEntry{}, nil, errs.Network(errors.New("no timestamped document"))
+				}
+			}
+			label := g.answers[min(g.attempts, len(g.answers))-1]
 			return label, CatalogEntry{Repo: "tinfoilsh/test", Hosts: []string{label}}, nonce, nil
 		}},
 		build: func(r replica) (*verifiedReplicaTransport, error) {
@@ -64,7 +79,7 @@ func newRoutedGateway(answers ...string) *routedGateway {
 				}
 				return replicaReport(r.host), nil
 			}, nil))
-			return newReplicaTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			rt := newReplicaTransport(roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				g.mu.Lock()
 				defer g.mu.Unlock()
 				g.sent = append(g.sent, req.Header.Get(sealHeader))
@@ -74,7 +89,18 @@ func newRoutedGateway(answers ...string) *routedGateway {
 					}
 				}
 				return newResponse(http.StatusNoContent, ""), nil
-			}), keyed), nil
+			}), keyed)
+			verifyTimestamped := rt.verifyTimestamped
+			rt.verifyTimestamped = func(ctx context.Context, doc []byte) (*verify.VerificationReport, error) {
+				g.mu.Lock()
+				stale := g.stale[r.host]
+				g.mu.Unlock()
+				if stale {
+					return nil, errs.Attestation(errors.New("document is too old"))
+				}
+				return verifyTimestamped(ctx, doc)
+			}
+			return rt, nil
 		},
 	}
 	return g
@@ -104,7 +130,7 @@ func (g *routedGateway) request(t *testing.T, authorization, prefix string) stri
 func TestAGatewayThatPicksNamesAClientsFirstReplica(t *testing.T) {
 	g := newRoutedGateway("first")
 	require.Equal(t, "first", g.request(t, "Bearer one", "prefix"))
-	require.Equal(t, []pickCall{{caller{sealTestModel, "Bearer one"}, "prefix", nil}}, g.picks, "the gateway is asked with what it routes a request by")
+	require.Equal(t, []pickCall{{caller{sealTestModel, "Bearer one"}, "prefix", nil, true}}, g.picks, "the gateway is asked with what it routes a request by, for a timestamped document")
 	require.Equal(t, 1, g.verifications["first"], "the replica is verified from the document that came with its label")
 
 	require.Equal(t, "first", g.request(t, "Bearer one", "prefix"))
@@ -118,7 +144,7 @@ func TestAGatewayThatPicksNamesAClientsFirstReplica(t *testing.T) {
 
 	_, err := g.EnsureVerified(context.Background(), sealTestModel)
 	require.NoError(t, err)
-	require.Equal(t, pickCall{caller: caller{model: sealTestModel}}, g.picks[2], "without a request there is no credential and no prefix to ask with")
+	require.Equal(t, pickCall{caller: caller{model: sealTestModel}, timestamped: true}, g.picks[2], "without a request there is no credential and no prefix to ask with")
 }
 
 func TestAClientKeepsTheReplicasAGatewayMovesItTo(t *testing.T) {
@@ -144,7 +170,12 @@ func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
 	g := newRoutedGateway("bad", "worse", "good")
 	g.broken["bad"], g.broken["worse"] = true, true
 	require.Equal(t, "good", g.request(t, "Bearer one", ""))
-	require.Equal(t, [][]string{nil, {"bad"}, {"bad", "worse"}}, [][]string{g.picks[0].exclude, g.picks[1].exclude, g.picks[2].exclude})
+	c := caller{sealTestModel, "Bearer one"}
+	require.Equal(t, []pickCall{
+		{c, "", nil, true}, {c, "", nil, false},
+		{c, "", []string{"bad"}, true}, {c, "", []string{"bad"}, false},
+		{c, "", []string{"bad", "worse"}, true},
+	}, g.picks, "a replica is left out once its answer to a nonce has failed too")
 	require.Equal(t, []string{"good"}, g.sent, "nothing is sent to a replica that failed verification")
 
 	never := newRoutedGateway("bad")
@@ -154,8 +185,25 @@ func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
 	req.Header.Set(modelHeader, sealTestModel)
 	_, err = never.RoundTrip(req)
 	require.ErrorIs(t, err, errs.ErrAttestation)
-	require.Len(t, never.picks, maxPickAttempts, "the gateway is asked a bounded number of times")
+	require.Len(t, never.picks, 2*maxPickAttempts, "the gateway is asked a bounded number of times, each time for both kinds of document")
 	require.Empty(t, never.sent)
+}
+
+func TestAPickFallsBackToANonce(t *testing.T) {
+	c := caller{sealTestModel, "Bearer one"}
+	both := []pickCall{{c, "prefix", nil, true}, {c, "prefix", nil, false}}
+
+	old := newRoutedGateway("first")
+	old.noTimestamped = true
+	require.Equal(t, "first", old.request(t, "Bearer one", "prefix"))
+	require.Equal(t, both, old.picks, "a gateway without timestamped documents is asked with a nonce")
+	require.Equal(t, 1, old.verifications["first"])
+
+	g := newRoutedGateway("first")
+	g.stale["first"] = true
+	require.Equal(t, "first", g.request(t, "Bearer one", "prefix"))
+	require.Equal(t, both, g.picks, "a replica whose timestamped document fails is asked to answer a nonce, and is not left out")
+	require.Equal(t, 1, g.verifications["first"], "the replica is verified once, by its answer to the nonce")
 }
 
 func TestAKnownReplicaThatNoLongerVerifiesIsReplaced(t *testing.T) {
@@ -267,6 +315,15 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	require.Equal(t, "https://gateway.example/replica-attestation?nonce="+hex.EncodeToString(nonce), asked.URL.String())
 	require.Empty(t, asked.Header.Values("Authorization"), "no credential is invented for a caller without one")
 	require.Empty(t, asked.Header.Values(cachePrefixHeader))
+
+	label, _, doc, err = fetchReplica(context.Background(), "https://gateway.example/mount", c, "prefix", nil, []string{"a", "b"})
+	require.NoError(t, err)
+	require.Equal(t, "https://gateway.example/mount/replica-attestation/timestamped?exclude=a,b", asked.URL.String(), "without a nonce the timestamped document is asked for")
+	require.Equal(t, []string{"m", "Bearer key", "prefix"}, []string{asked.Header.Get(modelHeader), asked.Header.Get("Authorization"), asked.Header.Get(cachePrefixHeader)})
+	require.Equal(t, []string{"0123456789abcdef0123456789abcdef", "document"}, []string{label, string(doc)})
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", caller{model: "m"}, "", nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "https://gateway.example/replica-attestation/timestamped", asked.URL.String())
 
 	for name, change := range map[string]func(*http.Response){
 		"no label":         func(resp *http.Response) { resp.Header.Del(sealHeader) },

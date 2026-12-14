@@ -204,8 +204,45 @@ func (v *Verifier) VerifyV3(docBytes, nonce []byte, pin Pin) (*VerificationRepor
 // earlier time accepts collateral that has since expired or been revoked, so
 // live clients use VerifyV3.
 func (v *Verifier) VerifyV3At(docBytes, nonce []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
+	return v.appraise(func() (*document.Document, error) { return document.Parse(docBytes, nonce) }, pin, verificationTime)
+}
+
+// The bounds on the time that a timestamped document binds, against the
+// verifier's clock.
+const (
+	TimestampedMaxAge   = 5 * time.Minute
+	TimestampedMaxAhead = time.Minute
+)
+
+// VerifyV3Timestamped is VerifyV3 for a timestamped document, which binds
+// the attester's time in place of a caller's nonce and so can serve every
+// caller. Its freshness is that time: the document is rejected unless the
+// time lies within TimestampedMaxAge before and TimestampedMaxAhead after
+// the current time.
+func (v *Verifier) VerifyV3Timestamped(docBytes []byte, pin Pin) (*VerificationReport, error) {
+	// The only clock read.
+	return v.verifyV3TimestampedAt(docBytes, pin, time.Now())
+}
+
+func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
+	return v.appraise(func() (*document.Document, error) {
+		doc, err := document.ParseTimestamped(docBytes)
+		if err != nil {
+			return nil, err
+		}
+		issuedAt, _ := doc.IssuedAt()
+		if age := verificationTime.Sub(issuedAt); age > TimestampedMaxAge || age < -TimestampedMaxAhead {
+			return nil, fmt.Errorf("document was issued at %s, which is not within %s before and %s after %s",
+				issuedAt.Format(time.RFC3339), TimestampedMaxAge, TimestampedMaxAhead, verificationTime.UTC().Format(time.RFC3339))
+		}
+		return doc, nil
+	}, pin, verificationTime)
+}
+
+// appraise is VerifyV3At for the document that parse returns.
+func (v *Verifier) appraise(parse func() (*document.Document, error), pin Pin, verificationTime time.Time) (*VerificationReport, error) {
 	steps := newReportBuilder()
-	verified, rejectedAt, err := v.verifyV3(docBytes, nonce, pin, verificationTime, steps)
+	verified, rejectedAt, err := v.verifyV3(parse, pin, verificationTime, steps)
 	if err == nil {
 		return steps.passedAll(verified, metadataAt(verificationTime)), nil
 	}
@@ -245,7 +282,7 @@ type endorsementResult struct {
 // caller's mistake, and the layer of that stage. It records each step that
 // passes, and the facts that the step establishes, in steps, from the values
 // that the step already computes.
-func (v *Verifier) verifyV3(docBytes, nonce []byte, pin Pin, now time.Time, steps *reportBuilder) (*VerifiedFacts, Layer, error) {
+func (v *Verifier) verifyV3(parse func() (*document.Document, error), pin Pin, now time.Time, steps *reportBuilder) (*VerifiedFacts, Layer, error) {
 	if v == nil || v.endorsements == nil || v.configVerifier == nil || v.freshnessVerifier == nil {
 		return nil, "", &UsageError{Err: fmt.Errorf("verifier must be built with NewVerifier")}
 	}
@@ -264,7 +301,7 @@ func (v *Verifier) verifyV3(docBytes, nonce []byte, pin Pin, now time.Time, step
 	if _, err := v.referencePins(pin.Project); err != nil {
 		return nil, LayerProvenance, err
 	}
-	doc, err := document.Parse(docBytes, nonce)
+	doc, err := parse()
 	if errors.Is(err, document.ErrInvalidInput) {
 		return nil, LayerEnvelope, &UsageError{Err: err}
 	}
