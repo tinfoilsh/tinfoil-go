@@ -569,6 +569,11 @@ func listsModels(req *http.Request) bool {
 // first that verifies of the replicas that the gateway has named for c, in
 // the same order, and with none of those the replica that the gateway picks.
 func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
+	// No replica serves a request that names no model, and a gateway that is
+	// asked for one answers as for a model that it does not serve.
+	if strings.TrimSpace(c.model) == "" {
+		return replica{}, nil, errs.Configuration(errors.New("request names no model"))
+	}
 	if t.routes == nil {
 		catalog, err := t.catalog(ctx)
 		if err != nil {

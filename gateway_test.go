@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
@@ -118,12 +119,13 @@ func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
 	}
 }
 
+const jsonType = "application/json"
+
 // A gateway answers 404 to a request for a replica of a model that it does
 // not serve. The client reports that as a configuration error that a caller
 // can tell from every other one, so that a server in front of the client can
 // answer its own caller with 404.
 func TestAModelThatTheGatewayDoesNotServeIsToldApart(t *testing.T) {
-	const jsonType = "application/json"
 	var mu sync.Mutex
 	var asked []string
 	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -176,4 +178,49 @@ func TestAModelThatTheGatewayDoesNotServeIsToldApart(t *testing.T) {
 		require.ErrorIs(t, err, ErrConfiguration, name)
 		require.NotErrorIs(t, err, ErrModelNotServed, name)
 	}
+}
+
+// A request that names no model has no replica to be sealed to. The client
+// refuses it before it asks the gateway, which would answer as it answers
+// for a model that it does not serve.
+func TestARequestThatNamesNoModelIsRefusedBeforeTheGateway(t *testing.T) {
+	var asked atomic.Int64
+	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	testutil.TrustInDefaultTransport(t, server.Roots())
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
+	require.NoError(t, err)
+	withCatalog, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL, Catalog: func() Catalog { return Catalog{} }})
+	require.NoError(t, err)
+	post := func(client *GatewayHTTPClient, body string) func() error {
+		return func() error {
+			_, err := client.Post(server.URL+"/v1/chat/completions", jsonType, strings.NewReader(body))
+			return err
+		}
+	}
+	for name, refused := range map[string]func() error{
+		"a body that is not JSON":                     post(gw, "not JSON"),
+		"a JSON body without a model":                 post(gw, `{"messages": []}`),
+		"a JSON body with a blank model":              post(gw, `{"model": " "}`),
+		"a body that is not JSON, with a catalog":     post(withCatalog, "not JSON"),
+		"a JSON body without a model, with a catalog": post(withCatalog, `{"messages": []}`),
+		"a verification of no model": func() error {
+			_, err := gw.EnsureVerified(t.Context(), "")
+			return err
+		},
+		"another verification of no model": func() error {
+			_, err := gw.Reverify(t.Context(), "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := refused()
+			testutil.RequireCategory(t, err, ErrConfiguration)
+			require.NotErrorIs(t, err, ErrModelNotServed)
+			require.ErrorContains(t, err, "names no model")
+		})
+	}
+	require.Zero(t, asked.Load(), "the gateway is asked nothing")
 }
