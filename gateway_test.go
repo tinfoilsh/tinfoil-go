@@ -286,6 +286,54 @@ func TestAGatewaysRedirectOfASelectionIsANetworkError(t *testing.T) {
 	}
 }
 
+// A replica that fails verification is what a request fails with, though the
+// gateway then refuses to select another one: its refusal does not replace
+// the failure. A later request for a replica that fails in another way is
+// reported as it is.
+func TestAGatewaysRefusalDoesNotReplaceAReplicasFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		later    gatewayAnswer
+		category error
+	}{
+		{"a refusal to select another replica", noReplica, ErrAttestation},
+		{"a redirect of the next selection", gatewayAnswer{http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""}, ErrNetwork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var excluded []string
+			server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exclude := r.URL.Query().Get("exclude")
+				mu.Lock()
+				excluded = append(excluded, exclude)
+				mu.Unlock()
+				answer := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+				if exclude != "" {
+					answer = tc.later
+				}
+				for name, value := range answer.header {
+					w.Header().Set(name, value)
+				}
+				w.WriteHeader(answer.status)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			testutil.TrustInDefaultTransport(t, server.Roots())
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
+			require.NoError(t, err)
+
+			resp, err := gw.Post(server.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			testutil.RequireCategory(t, err, tc.category)
+			require.Nil(t, resp)
+			mu.Lock()
+			require.Equal(t, []string{"", "", "replica", "replica"}, excluded, "the gateway is asked again once the replica that failed is left out")
+			mu.Unlock()
+
+			_, err = gw.EnsureVerified(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+		})
+	}
+}
+
 // A request that names no model has no replica to be sealed to. The client
 // refuses it before it asks the gateway, which would answer as it answers
 // for a model that it does not serve.

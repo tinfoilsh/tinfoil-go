@@ -121,7 +121,10 @@ type VerificationAttempt = gateway.VerificationAttempt
 // with 404 for a model that it does not serve or with 503 for one without a
 // healthy replica, its answer is the request's response, as its refusal of a
 // sealed request is: nothing is verified or sealed, and no enclave
-// authenticates the answer. An OpenAIClient reports it as an API error.
+// authenticates the answer. An OpenAIClient reports it as an API error. The
+// refusal does not replace the failure of a replica that the gateway
+// selected for the request before: that request fails with the replica's
+// ErrAttestation error.
 // EnsureVerified and Reverify, which have no response, report a 404 as an
 // ErrConfiguration error and any other error status as an ErrNetwork error.
 type GatewayHTTPClient struct {

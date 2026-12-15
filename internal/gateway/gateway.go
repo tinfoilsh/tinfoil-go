@@ -645,6 +645,11 @@ func (t *Transport) picked(ctx context.Context, c caller, prefix string) (replic
 			answer, err = t.pick(ctx, c, prefix, nonce, exclude)
 		}
 		if err != nil {
+			// The gateway's refusal to pick another replica does not
+			// replace the failure of the one that it picked before.
+			if failure != nil && errors.As(err, new(*refusal)) {
+				return replica{}, nil, failure
+			}
 			return replica{}, nil, err
 		}
 		if failure = answer.failure; failure != nil {
