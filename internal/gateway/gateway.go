@@ -378,6 +378,12 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 			var r replica
 			var rt *verifiedReplicaTransport
 			if r, rt, err = t.candidate(ctx, c, ""); err != nil {
+				// No request asked for the replica, so the gateway's
+				// refusal is no answer to one.
+				var refused *refusal
+				if errors.As(err, &refused) {
+					err = refused.err
+				}
 				return nil, err
 			}
 			if !force {
@@ -518,6 +524,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r, rt, err := t.candidate(req.Context(), c, prefix)
 	if err != nil {
 		closeRequestBody(req)
+		// The gateway's refusal to pick a replica for the request is its
+		// answer to the request, as its refusal of a sealed request is.
+		var refused *refusal
+		if errors.As(err, &refused) {
+			return refused.response(req), nil
+		}
 		return nil, err
 	}
 	hasBody := req.Body != nil && req.Body != http.NoBody

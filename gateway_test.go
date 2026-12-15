@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -121,62 +123,166 @@ func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
 
 const jsonType = "application/json"
 
-// A gateway answers 404 to a request for a replica of a model that it does
-// not serve. The client reports that as a configuration error that a caller
-// can tell from every other one, so that a server in front of the client can
-// answer its own caller with 404.
-func TestAModelThatTheGatewayDoesNotServeIsToldApart(t *testing.T) {
-	var mu sync.Mutex
-	var asked []string
-	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		asked = append(asked, r.URL.Path)
-		mu.Unlock()
-		if r.Header.Get("X-Tinfoil-Model") != "elsewhere" {
-			http.NotFound(w, r)
-			return
+// gatewayAnswer is an answer of a refusingGateway.
+type gatewayAnswer struct {
+	status int
+	header map[string]string
+	body   string
+}
+
+// The answers of a gateway that refuses to select a replica: for a model that
+// it does not serve, and for one without a healthy replica. A gateway
+// without timestamped documents answers the request for one otherwise.
+var (
+	unknownModel  = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": jsonType, "X-Request-Id": "selection"}, `{"error":{"message":"unknown model","type":"invalid_request_error"}}`}
+	noReplica     = gatewayAnswer{http.StatusServiceUnavailable, map[string]string{"Content-Type": jsonType, "Retry-After": "7"}, `{"error":{"message":"no healthy replicas","type":"server_error"}}`}
+	noTimestamped = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, "no timestamped document"}
+)
+
+// refusingGateway is a fake gateway that selects no replica. It answers the
+// request for a replica's timestamped document with one answer and every
+// other request with another, and records the requests that it receives.
+type refusingGateway struct {
+	*testutil.TLSServer
+	mu       sync.Mutex
+	received []string
+}
+
+func newRefusingGateway(t *testing.T, timestamped, other gatewayAnswer) *refusingGateway {
+	t.Helper()
+	g := &refusingGateway{}
+	g.TLSServer = testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.received = append(g.received, r.Method+" "+r.URL.Path)
+		g.mu.Unlock()
+		answer := other
+		if r.URL.Path == "/replica-attestation/timestamped" {
+			answer = timestamped
 		}
-		w.Header().Set("X-Tinfoil-Seal", "replica")
-		w.Header().Set("X-Tinfoil-Project", "another-namespace/elsewhere")
-		_, _ = io.WriteString(w, "document")
+		for name, value := range answer.header {
+			w.Header().Set(name, value)
+		}
+		w.WriteHeader(answer.status)
+		_, _ = io.WriteString(w, answer.body)
 	}))
-	testutil.TrustInDefaultTransport(t, server.Roots())
-	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
-	require.NoError(t, err)
-	completions := server.URL + "/v1/chat/completions"
+	testutil.TrustInDefaultTransport(t, g.Roots())
+	return g
+}
 
-	_, err = gw.EnsureVerified(t.Context(), "unserved")
-	require.ErrorIs(t, err, ErrModelNotServed)
-	testutil.RequireCategory(t, err, ErrConfiguration)
-	mu.Lock()
-	require.Equal(t, []string{"/replica-attestation/timestamped", "/replica-attestation"}, asked, "the gateway answered 404 for a timestamped document and for a nonce")
-	mu.Unlock()
-	_, err = gw.Reverify(t.Context(), "unserved")
-	require.ErrorIs(t, err, ErrModelNotServed)
-	_, err = gw.Post(completions, jsonType, strings.NewReader(`{"model": "unserved"}`))
-	require.ErrorIs(t, err, ErrModelNotServed, "the error of a request tells it as well")
-	require.ErrorIs(t, err, ErrConfiguration)
-	require.Empty(t, gw.Replicas(), "nothing is verified")
+// requests returns the method and path of each request that g received.
+func (g *refusingGateway) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.received)
+}
 
-	withCatalog, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL, Catalog: func() Catalog { return Catalog{} }})
-	require.NoError(t, err)
-	for name, other := range map[string]func() error{
-		"a model that the gateway serves from a project that the client does not trust": func() error {
-			_, err := gw.EnsureVerified(t.Context(), "elsewhere")
-			return err
-		},
-		"a body that repeats its model": func() error {
-			_, err := gw.Post(completions, jsonType, strings.NewReader(`{"model": "unserved", "model": "unserved"}`))
-			return err
-		},
-		"a catalog that lacks the model, which may only have no replica": func() error {
-			_, err := withCatalog.EnsureVerified(t.Context(), "unserved")
-			return err
-		},
+// selection is what a refusingGateway receives from a client that asks it for
+// a replica and sends nothing else.
+var selection = []string{"GET /replica-attestation/timestamped", "GET /replica-attestation"}
+
+// A gateway that refuses to select a replica for a request has answered the
+// request: the client returns its answer to the request with a nonce as the
+// request's response, and verifies and seals nothing.
+func TestAGatewaysRefusalToSelectAReplicaIsTheRequestsResponse(t *testing.T) {
+	for name, refusal := range map[string]gatewayAnswer{
+		"a model that the gateway does not serve": unknownModel,
+		"a model without a healthy replica":       noReplica,
 	} {
-		err := other()
-		require.ErrorIs(t, err, ErrConfiguration, name)
-		require.NotErrorIs(t, err, ErrModelNotServed, name)
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			require.NoError(t, err, "the gateway's answer is no SDK error")
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, refusal.status, resp.StatusCode)
+			require.Equal(t, fmt.Sprintf("%d %s", refusal.status, http.StatusText(refusal.status)), resp.Status)
+			require.Equal(t, refusal.body, string(body), "the answer to the request with a nonce, not to the one for a timestamped document")
+			for name, value := range refusal.header {
+				require.Equal(t, value, resp.Header.Get(name), name)
+			}
+			require.Equal(t, selection, g.requests(), "nothing is sealed or sent on")
+			require.Empty(t, gw.Replicas(), "nothing is verified")
+		})
+	}
+}
+
+// Through an OpenAIClient the gateway's refusal is the library's API error,
+// as an error status of the API is, and no SDK error.
+func TestAGatewaysRefusalIsAnAPIErrorThroughAnOpenAIClient(t *testing.T) {
+	for name, refusal := range map[string]gatewayAnswer{
+		"a model that the gateway does not serve": unknownModel,
+		"a model without a healthy replica":       noReplica,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			client, err := NewOpenAIClient(gw, option.WithMaxRetries(0))
+			require.NoError(t, err)
+			_, err = client.Chat.Completions.New(t.Context(), openai.ChatCompletionNewParams{
+				Model:    "m",
+				Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")},
+			})
+			var apiErr *openai.Error
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, refusal.status, apiErr.StatusCode)
+			require.Equal(t, refusal.header["Retry-After"], apiErr.Response.Header.Get("Retry-After"))
+			var sdkErr *Error
+			require.False(t, errors.As(err, &sdkErr), "no SDK error: %v", err)
+			for _, category := range []error{ErrConfiguration, ErrNetwork, ErrAttestation} {
+				require.NotErrorIs(t, err, category)
+			}
+			require.Equal(t, selection, g.requests())
+		})
+	}
+}
+
+// A verification that no request started has no response to carry the
+// gateway's refusal, which is an error as before: a configuration error for
+// a model that the gateway does not serve, and a network error otherwise.
+func TestAGatewaysRefusalOfAVerificationIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		refusal  gatewayAnswer
+		category error
+	}{
+		{"a model that the gateway does not serve", unknownModel, ErrConfiguration},
+		{"a model without a healthy replica", noReplica, ErrNetwork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, tc.refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			_, err = gw.EnsureVerified(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+			require.IsType(t, &Error{}, err, "the SDK error itself, which holds no answer")
+			_, err = gw.Reverify(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+			require.IsType(t, &Error{}, err)
+		})
+	}
+}
+
+// A redirect is not the gateway's answer to the caller's request: the request
+// for a replica carries the credential, so nothing follows it, and the
+// caller's request fails with a network error.
+func TestAGatewaysRedirectOfASelectionIsANetworkError(t *testing.T) {
+	for name, redirect := range map[string]gatewayAnswer{
+		"a redirect":                      {http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""},
+		"a status that redirects nowhere": {http.StatusNotModified, map[string]string{"Content-Type": jsonType}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, redirect)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			testutil.RequireCategory(t, err, ErrNetwork)
+			require.Nil(t, resp)
+			require.Equal(t, selection, g.requests(), "nothing is sent on, or to the redirect's target")
+		})
 	}
 }
 
@@ -218,7 +324,6 @@ func TestARequestThatNamesNoModelIsRefusedBeforeTheGateway(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			err := refused()
 			testutil.RequireCategory(t, err, ErrConfiguration)
-			require.NotErrorIs(t, err, ErrModelNotServed)
 			require.ErrorContains(t, err, "names no model")
 		})
 	}

@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -34,11 +36,6 @@ const (
 	// while each one fails verification.
 	maxPickAttempts = 3
 )
-
-// ErrModelNotServed is the cause of the configuration error for a model that
-// the gateway does not serve: it answers 404 to a request for a replica of
-// the model.
-var ErrModelNotServed = errors.New("the gateway does not serve the model")
 
 // caller is who a gateway picks replicas for: the requests for one model
 // under one Authorization header.
@@ -140,14 +137,43 @@ func (rs *routes) remove(key callerKey, r replica) {
 	rs.known[key] = rest
 }
 
+// refusal is the gateway's answer, with a client or server error status, to
+// a request for a replica with a nonce. For a caller's request it is the
+// gateway's answer to that request, and err is what it amounts to for a
+// verification that no request started.
+type refusal struct {
+	answer *fetch.StatusError
+	err    error
+}
+
+func (r *refusal) Error() string { return r.err.Error() }
+func (r *refusal) Unwrap() error { return r.err }
+
+// response returns the gateway's answer as the response to req: its status,
+// its headers and its body, none of which is authenticated.
+func (r *refusal) response(req *http.Request) *http.Response {
+	return &http.Response{
+		Status:        r.answer.Status,
+		StatusCode:    r.answer.Code,
+		Proto:         req.Proto,
+		ProtoMajor:    req.ProtoMajor,
+		ProtoMinor:    req.ProtoMinor,
+		Header:        r.answer.Header.Clone(),
+		Body:          io.NopCloser(bytes.NewReader(r.answer.Body)),
+		ContentLength: int64(len(r.answer.Body)),
+		Request:       req,
+	}
+}
+
 // fetchReplica asks the gateway at baseURL for a replica for c's request with
 // prefix, leaving out the replicas labelled in exclude, and returns the
 // replica's label, the repository and project to verify it against, and its
 // attestation document for nonce, or its timestamped document when nonce is
 // nil. All of it is untrusted. A model that the
-// gateway does not serve is a configuration error that wraps
-// ErrModelNotServed, and any other failure a
+// gateway does not serve is a configuration error, and any other failure a
 // network error, except a cancelled ctx, whose error is returned as it is.
+// The error for a client or server error status in answer to a request with
+// a nonce is a refusal, which holds the answer.
 func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, nonce []byte, exclude []string) (string, CatalogEntry, []byte, error) {
 	if nonce != nil && len(nonce) != document.NonceSize {
 		return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
@@ -183,7 +209,10 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, 
 	if err != nil {
 		var status *fetch.StatusError
 		if errors.As(err, &status) && status.Code == http.StatusNotFound {
-			return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("model %q: %w", c.model, ErrModelNotServed))
+			err = errs.Configuration(fmt.Errorf("model %q is not served by the gateway", c.model))
+		}
+		if nonce != nil && status != nil && status.Code >= http.StatusBadRequest {
+			err = &refusal{answer: status, err: err}
 		}
 		return "", CatalogEntry{}, nil, err
 	}
