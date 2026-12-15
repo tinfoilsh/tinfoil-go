@@ -57,6 +57,10 @@ const (
 // time in place of a nonce.
 const StageCheckTimestamped = "v3-check-timestamped-envelope"
 
+// StageCheckLocal is StageCheckEnvelope for a document that binds a time as
+// well as a nonce.
+const StageCheckLocal = "v3-check-local-envelope"
+
 // Input is the stdin JSON: a v3 document, the verifier-supplied nonce, the
 // pinned repo and project, and the synthetic roots it was produced under. Empty root fields
 // select the embedded production roots (so real-frozen fixtures need none).
@@ -130,8 +134,9 @@ type AcceptOutputs struct {
 	// (v3-authenticate-approval).
 	SigningKeyHint string `json:"signing_key_hint,omitempty"`
 	// Timestamp is the authenticated genTime (v3-verify-timestamp) or the
-	// time a document binds, which that stage does not authenticate
-	// (v3-check-timestamped-envelope), RFC 3339 in UTC at second precision.
+	// time a document binds, which those stages do not authenticate
+	// (v3-check-timestamped-envelope, v3-check-local-envelope), RFC 3339 in
+	// UTC at second precision.
 	Timestamp string `json:"timestamp,omitempty"`
 }
 
@@ -209,6 +214,13 @@ func Run(stage string, in Input) (Output, int) {
 		return Output{Stage: stage, Accepted: true}, ExitAccepted
 	case StageCheckTimestamped:
 		parsed, err := document.ParseTimestamped(doc)
+		if err != nil {
+			return reject(stage, "ENVELOPE_REJECTED")
+		}
+		issuedAt, _ := parsed.IssuedAt()
+		return Output{Stage: stage, Accepted: true, Outputs: &AcceptOutputs{Timestamp: issuedAt.Format(time.RFC3339)}}, ExitAccepted
+	case StageCheckLocal:
+		parsed, err := document.ParseLocal(doc, nonce)
 		if err != nil {
 			return reject(stage, "ENVELOPE_REJECTED")
 		}

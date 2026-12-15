@@ -5,6 +5,7 @@ package conformance
 import (
 	"crypto/x509"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"os"
@@ -285,10 +286,36 @@ func TestCheckTimestampedEnvelopeStage(t *testing.T) {
 	require.Equal(t, "ENVELOPE_REJECTED", out.Rejection.Code)
 }
 
+func TestCheckLocalEnvelopeStage(t *testing.T) {
+	quote := func([64]byte) (string, []byte, error) {
+		return document.SEVSNPReportV1Format, []byte("report"), nil
+	}
+	nonce := make([]byte, document.NonceSize)
+	run := func(in document.BuildInput) (Output, int) {
+		t.Helper()
+		doc, err := document.Build(in, quote)
+		require.NoError(t, err)
+		return Run(StageCheckLocal, Input{SchemaVersion: SchemaVersion, DocumentB64: base64.StdEncoding.EncodeToString(doc), NonceHex: hex.EncodeToString(nonce)})
+	}
+
+	out, code := run(document.BuildInput{Local: true, Nonce: nonce, IssuedAt: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)})
+	require.Equal(t, ExitAccepted, code)
+	require.Equal(t, "2026-12-12T01:02:03Z", out.Outputs.Timestamp)
+
+	out, code = run(document.BuildInput{Nonce: nonce})
+	require.Equal(t, ExitRejected, code, "a document that answers a nonce alone binds no time")
+	require.Equal(t, "ENVELOPE_REJECTED", out.Rejection.Code)
+
+	out, code = run(document.BuildInput{IssuedAt: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)})
+	require.Equal(t, ExitRejected, code, "a timestamped document binds no nonce")
+	require.Equal(t, "ENVELOPE_REJECTED", out.Rejection.Code)
+}
+
 func TestNewStagesAdvertised(t *testing.T) {
 	stages := Capabilities()["v3"].(map[string]any)["stages_supported"].([]string)
 	require.Contains(t, stages, StageAuthenticateApproval)
 	require.Contains(t, stages, StageVerifyTimestamp)
 	require.Contains(t, stages, StageAuthenticateContainers)
 	require.Contains(t, stages, StageCheckTimestamped)
+	require.Contains(t, stages, StageCheckLocal)
 }
