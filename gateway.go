@@ -22,8 +22,9 @@ type GatewayOptions struct {
 	// only from the tinfoil-inference config registry project that the
 	// gateway, or the Catalog, names for it, which its replicas are verified
 	// against; a
-	// request for any other model fails with ErrConfiguration without
-	// contacting a replica.
+	// request for a model that they name anything else for, or that the
+	// Catalog lacks, fails with ErrConfiguration without contacting a
+	// replica.
 	ModelPins map[string]ModelPin
 	// Policy is the verification policy for models without a pin and for
 	// pins that set no Policy; the zero Policy keeps every default.
