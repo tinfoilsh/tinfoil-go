@@ -2,6 +2,7 @@ package tinfoil
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/require"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
 // TestGatewayEndpointsJoinUnderItsURL runs a gateway client against a fake
@@ -113,5 +115,65 @@ func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
 		require.ErrorIs(t, err, ErrConfiguration, location)
 		require.ErrorContains(t, err, "refusing to send request")
 		require.Equal(t, []string{"https://gateway.example/v1/models"}, sent, "the redirect to %s is not followed", location)
+	}
+}
+
+// A gateway answers 404 to a request for a replica of a model that it does
+// not serve. The client reports that as a configuration error that a caller
+// can tell from every other one, so that a server in front of the client can
+// answer its own caller with 404.
+func TestAModelThatTheGatewayDoesNotServeIsToldApart(t *testing.T) {
+	const jsonType = "application/json"
+	var mu sync.Mutex
+	var asked []string
+	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		if r.Header.Get("X-Tinfoil-Model") != "elsewhere" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("X-Tinfoil-Seal", "replica")
+		w.Header().Set("X-Tinfoil-Project", "another-namespace/elsewhere")
+		_, _ = io.WriteString(w, "document")
+	}))
+	testutil.TrustInDefaultTransport(t, server.Roots())
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
+	require.NoError(t, err)
+	completions := server.URL + "/v1/chat/completions"
+
+	_, err = gw.EnsureVerified(t.Context(), "unserved")
+	require.ErrorIs(t, err, ErrModelNotServed)
+	testutil.RequireCategory(t, err, ErrConfiguration)
+	mu.Lock()
+	require.Equal(t, []string{"/replica-attestation/timestamped", "/replica-attestation"}, asked, "the gateway answered 404 for a timestamped document and for a nonce")
+	mu.Unlock()
+	_, err = gw.Reverify(t.Context(), "unserved")
+	require.ErrorIs(t, err, ErrModelNotServed)
+	_, err = gw.Post(completions, jsonType, strings.NewReader(`{"model": "unserved"}`))
+	require.ErrorIs(t, err, ErrModelNotServed, "the error of a request tells it as well")
+	require.ErrorIs(t, err, ErrConfiguration)
+	require.Empty(t, gw.Replicas(), "nothing is verified")
+
+	withCatalog, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL, Catalog: func() Catalog { return Catalog{} }})
+	require.NoError(t, err)
+	for name, other := range map[string]func() error{
+		"a model that the gateway serves from a project that the client does not trust": func() error {
+			_, err := gw.EnsureVerified(t.Context(), "elsewhere")
+			return err
+		},
+		"a body that repeats its model": func() error {
+			_, err := gw.Post(completions, jsonType, strings.NewReader(`{"model": "unserved", "model": "unserved"}`))
+			return err
+		},
+		"a catalog that lacks the model, which may only have no replica": func() error {
+			_, err := withCatalog.EnsureVerified(t.Context(), "unserved")
+			return err
+		},
+	} {
+		err := other()
+		require.ErrorIs(t, err, ErrConfiguration, name)
+		require.NotErrorIs(t, err, ErrModelNotServed, name)
 	}
 }

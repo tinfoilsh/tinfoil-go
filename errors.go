@@ -1,6 +1,9 @@
 package tinfoil
 
-import "github.com/tinfoilsh/tinfoil-go/internal/errs"
+import (
+	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/gateway"
+)
 
 // Error is an SDK error: one of the categories below and the error that
 // caused it, in Err. errors.Is reports both the category and the cause, and
@@ -32,3 +35,15 @@ var (
 	// the enclave couldn't be trusted.
 	ErrAttestation = errs.ErrAttestation
 )
+
+// ErrModelNotServed reports that the gateway does not serve the model that a
+// GatewayHTTPClient's request, EnsureVerified or Reverify names: the gateway
+// answered 404 when the client asked it for a replica of the model. It is
+// the cause of an ErrConfiguration error, so errors.Is matches both, and no
+// other ErrConfiguration error matches it: a server that fronts the SDK can
+// check errors.Is(err, tinfoil.ErrModelNotServed) to answer its own caller
+// with 404. A client with a GatewayOptions.Catalog never reports it:
+// FetchCatalog keeps only the models that have replicas under a reference
+// that the client trusts, so a catalog that lacks a model doesn't tell that
+// the gateway doesn't serve it.
+var ErrModelNotServed = gateway.ErrModelNotServed

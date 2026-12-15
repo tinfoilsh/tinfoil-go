@@ -355,8 +355,13 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	answer = func() *http.Response { return newResponse(http.StatusNotFound, "") }
 	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nonce, nil)
 	require.ErrorIs(t, err, errs.ErrConfiguration, "a model that the gateway does not serve is the caller's to fix")
+	require.ErrorIs(t, err, ErrModelNotServed, "and the caller can tell it from its other configuration errors")
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nil, nil)
+	require.ErrorIs(t, err, errs.ErrConfiguration, "the request for a timestamped document reports it the same way")
+	require.ErrorIs(t, err, ErrModelNotServed)
 	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nonce[:8], nil)
 	require.ErrorIs(t, err, errs.ErrConfiguration)
+	require.NotErrorIs(t, err, ErrModelNotServed)
 }
 
 // The request for a replica carries the caller's credential, so a redirect of
