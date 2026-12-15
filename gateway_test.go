@@ -209,6 +209,22 @@ func TestAGatewaysRefusalToSelectAReplicaIsTheRequestsResponse(t *testing.T) {
 	}
 }
 
+// A timestamped document that fails verification does not give its replica
+// up: the client asks with a nonce before it does, and the gateway's refusal
+// of that request is the request's response.
+func TestAGatewaysRefusalAfterATimestampedDocumentThatFailsIsTheResponse(t *testing.T) {
+	stale := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+	g := newRefusingGateway(t, stale, noReplica)
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+	require.NoError(t, err)
+	resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, noReplica.status, resp.StatusCode)
+	require.Equal(t, noReplica.header["Retry-After"], resp.Header.Get("Retry-After"))
+	require.Equal(t, selection, g.requests())
+}
+
 // Through an OpenAIClient the gateway's refusal is the library's API error,
 // as an error status of the API is, and no SDK error.
 func TestAGatewaysRefusalIsAnAPIErrorThroughAnOpenAIClient(t *testing.T) {
