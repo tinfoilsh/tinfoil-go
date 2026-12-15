@@ -230,13 +230,49 @@ func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationT
 		if err != nil {
 			return nil, err
 		}
-		issuedAt, _ := doc.IssuedAt()
-		if age := verificationTime.Sub(issuedAt); age > TimestampedMaxAge || age < -TimestampedMaxAhead {
-			return nil, fmt.Errorf("document was issued at %s, which is not within %s before and %s after %s",
-				issuedAt.Format(time.RFC3339), TimestampedMaxAge, TimestampedMaxAhead, verificationTime.UTC().Format(time.RFC3339))
+		if err := checkIssuedAt(doc, verificationTime); err != nil {
+			return nil, err
 		}
 		return doc, nil
 	}, pin, verificationTime)
+}
+
+// VerifyV3Local is VerifyV3 for a local document, which binds the
+// attester's time as well as the caller's nonce. The document is rejected
+// unless that time lies within TimestampedMaxAge before and
+// TimestampedMaxAhead after the current time.
+func (v *Verifier) VerifyV3Local(docBytes, nonce []byte, pin Pin) (*VerificationReport, error) {
+	// The only clock read.
+	return v.VerifyV3LocalAt(docBytes, nonce, pin, time.Now())
+}
+
+// VerifyV3LocalAt is VerifyV3Local for an archived document.
+// verificationTime replaces the current time as in VerifyV3At, and the
+// document's time must lie within TimestampedMaxAge before and
+// TimestampedMaxAhead after it. To check a document at the time it binds,
+// pass that time, which document.ParseLocal reads from the document.
+func (v *Verifier) VerifyV3LocalAt(docBytes, nonce []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
+	return v.appraise(func() (*document.Document, error) {
+		doc, err := document.ParseLocal(docBytes, nonce)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkIssuedAt(doc, verificationTime); err != nil {
+			return nil, err
+		}
+		return doc, nil
+	}, pin, verificationTime)
+}
+
+// checkIssuedAt rejects a document whose time lies outside
+// TimestampedMaxAge before and TimestampedMaxAhead after verificationTime.
+func checkIssuedAt(doc *document.Document, verificationTime time.Time) error {
+	issuedAt, _ := doc.IssuedAt()
+	if age := verificationTime.Sub(issuedAt); age > TimestampedMaxAge || age < -TimestampedMaxAhead {
+		return fmt.Errorf("document was issued at %s, which is not within %s before and %s after %s",
+			issuedAt.Format(time.RFC3339), TimestampedMaxAge, TimestampedMaxAhead, verificationTime.UTC().Format(time.RFC3339))
+	}
+	return nil
 }
 
 // appraise is VerifyV3At for the document that parse returns.
