@@ -45,9 +45,16 @@ const (
 
 	// Derived client-side: no router sits between a gateway client and the engine.
 	cacheSaltField = "cache_salt"
-	// Derive the salt and the cache-prefix key from the secret and API key.
+	// Derive the salt and the cache-prefix key from the secret and the
+	// caller's identity.
 	cacheSaltDomainTag  = "tinfoil/client-cache-salt/v2"
 	cacheRouteDomainTag = "tinfoil/client-cache-route/v3"
+
+	// An access token is a JWT of accessTokenParts parts whose header names
+	// the type accessTokenType, with or without mediaTypePrefix.
+	accessTokenParts = 3
+	accessTokenType  = "at+jwt"
+	mediaTypePrefix  = "application/"
 )
 
 // gatewayPolicy serves the models that it has pins for, and the others from
@@ -804,15 +811,15 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 	if secret = cmp.Or(secret, t.secret); secret == "" {
 		return body, nil
 	}
-	apiKey := []byte(bearerCredential(h.Get("Authorization")))
-	salt, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheSaltDomainTag, sha256.Size)
+	identity := []byte(cacheIdentity(bearerCredential(h.Get("Authorization"))))
+	salt, err := hkdf.Key(sha256.New, []byte(secret), identity, cacheSaltDomainTag, sha256.Size)
 	if err != nil {
 		// Only a secret that FIPS 140-only mode refuses as too short can fail.
 		return nil, errs.Configuration(fmt.Errorf("deriving the cache salt: %w", err))
 	}
 	h.Del(cachePrefixHeader)
 	if input := prefixInput(path, fields); input != nil {
-		key, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheRouteDomainTag, sha256.Size)
+		key, err := hkdf.Key(sha256.New, []byte(secret), identity, cacheRouteDomainTag, sha256.Size)
 		if err != nil {
 			return nil, errs.Configuration(fmt.Errorf("deriving the cache prefix key: %w", err))
 		}
@@ -833,6 +840,42 @@ func bearerCredential(authorization string) string {
 		return ""
 	}
 	return strings.TrimSpace(credential)
+}
+
+// cacheIdentity returns whom the cache salt and the cache prefix of a request
+// with credential are derived for: the subject of an access token, so that a
+// caller keeps both when its token is renewed, as it does behind Tinfoil's
+// inference router, and the credential itself otherwise. Nothing in the
+// token is verified, and the subject authorizes nothing: the replica
+// verifies the token before it serves the request.
+func cacheIdentity(credential string) string {
+	parts := strings.Split(credential, ".")
+	if len(parts) != accessTokenParts {
+		return credential
+	}
+	if signature, err := base64.RawURLEncoding.DecodeString(parts[2]); err != nil || len(signature) == 0 {
+		return credential
+	}
+	if typ := strings.ToLower(tokenMember(parts[0], "typ")); strings.TrimPrefix(typ, mediaTypePrefix) != accessTokenType {
+		return credential
+	}
+	return cmp.Or(tokenMember(parts[1], "sub"), credential)
+}
+
+// tokenMember returns the string member name of the JSON object that part
+// encodes in unpadded base64url, and "" when part encodes no such object or
+// the object has no such string.
+func tokenMember(part, name string) string {
+	decoded, err := base64.RawURLEncoding.DecodeString(part)
+	if err != nil {
+		return ""
+	}
+	var object map[string]json.RawMessage
+	var member string
+	if json.Unmarshal(decoded, &object) != nil || json.Unmarshal(object[name], &member) != nil {
+		return ""
+	}
+	return member
 }
 
 func closeIdleConnections(rt http.RoundTripper) {

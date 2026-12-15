@@ -2,6 +2,10 @@ package gateway
 
 import (
 	"context"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -382,6 +386,85 @@ func TestSealCacheScopeUsesTheBearerCredential(t *testing.T) {
 	}
 	require.NotEqual(t, noKeySalt, otherSalt, "each API key scopes its own cache")
 	require.NotEqual(t, noKeyPrefix, otherPrefix, "each API key routes on its own prefix")
+}
+
+// A header and a payload that make an access token of the subject
+// test-api-key, the credential of the vector above.
+const (
+	specTokenHeader  = `{"alg":"ES256","typ":"at+jwt"}`
+	specTokenPayload = `{"sub":"test-api-key"}`
+)
+
+// compactToken joins a header and a payload, each encoded in unpadded
+// base64url, and a third part that is taken as it is.
+func compactToken(header, payload, signature string) string {
+	return base64.RawURLEncoding.EncodeToString([]byte(header)) + "." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + signature
+}
+
+// specScopeOf derives, without the transport, the cache salt and the cache
+// prefix of specCacheBody under the secret test-secret for identity.
+func specScopeOf(t *testing.T, identity string) (salt, prefix string) {
+	t.Helper()
+	derive := func(info string) []byte {
+		key, err := hkdf.Key(sha256.New, []byte("test-secret"), []byte(identity), info, sha256.Size)
+		require.NoError(t, err)
+		return key
+	}
+	var fields map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(specCacheBody), &fields))
+	mac := hmac.New(sha256.New, derive(cacheRouteDomainTag))
+	mac.Write(prefixInput("/v1/chat/completions", fields))
+	return base64.RawURLEncoding.EncodeToString(derive(cacheSaltDomainTag)), hex.EncodeToString(mac.Sum(nil))
+}
+
+// The cache salt and the cache prefix are derived for the subject of an
+// access token, so that a renewed token keeps both, and for the credential
+// itself when it is anything else. The fixed values are the vectors of the
+// client specification.
+func TestSealCacheScopeUsesAnAccessTokensSubject(t *testing.T) {
+	const signature = "c2lnbmF0dXJl"
+	salt, prefix := specScopeOf(t, "test-api-key")
+	require.Equal(t, []string{specCacheSalt, specCachePrefix}, []string{salt, prefix}, "the derivation that this test repeats is the transport's")
+
+	for name, token := range map[string]string{
+		"the type at+jwt": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImF0K2p3dCJ9.eyJzdWIiOiJ0ZXN0LWFwaS1rZXkiLCJleHAiOjF9.c2lnbmF0dXJl",
+		"the type application/AT+JWT, other claims and another signature": "eyJhbGciOiJFUzI1NiIsInR5cCI6ImFwcGxpY2F0aW9uL0FUK0pXVCJ9.eyJleHAiOjIsInN1YiI6InRlc3QtYXBpLWtleSJ9.YW5vdGhlciBzaWduYXR1cmU",
+		"another signature alone": compactToken(specTokenHeader, specTokenPayload, "YW5vdGhlcg"),
+	} {
+		salt, prefix := sealCacheScope(t, "test-secret", "Bearer "+token, specCacheBody)
+		require.JSONEq(t, `"`+specCacheSalt+`"`, string(salt), "%s: the salt of the subject", name)
+		require.Equal(t, specCachePrefix, prefix, "%s: the prefix of the subject", name)
+	}
+
+	otherSalt, otherPrefix := sealCacheScope(t, "test-secret", "Bearer other-api-key", specCacheBody)
+	tokenSalt, tokenPrefix := sealCacheScope(t, "test-secret", "Bearer "+compactToken(specTokenHeader, `{"sub":"other-api-key"}`, signature), specCacheBody)
+	require.Equal(t, otherSalt, tokenSalt, "another subject scopes its own cache")
+	require.Equal(t, otherPrefix, tokenPrefix, "another subject routes on its own prefix")
+
+	const typedJWT = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ0ZXN0LWFwaS1rZXkifQ.c2lnbmF0dXJl"
+	jwtSalt, _ := sealCacheScope(t, "test-secret", "Bearer "+typedJWT, specCacheBody)
+	require.JSONEq(t, `"wS6mF4GzU9UiBmthT1fFGDhL0PAgBaPW2pGIs1BID9k"`, string(jwtSalt), "a token of the type JWT is a credential like any other")
+
+	for name, credential := range map[string]string{
+		"a type that is not at+jwt":          typedJWT,
+		"an empty third part":                compactToken(specTokenHeader, specTokenPayload, ""),
+		"a third part that is not base64url": compactToken(specTokenHeader, specTokenPayload, "c2lnbmF0dXJl*"),
+		"a padded third part":                compactToken(specTokenHeader, specTokenPayload, "c2k="),
+		"two parts":                          strings.TrimSuffix(compactToken(specTokenHeader, specTokenPayload, ""), "."),
+		"four parts":                         compactToken(specTokenHeader, specTokenPayload, signature+"."+signature),
+		"a header that is not JSON":          compactToken("not JSON", specTokenPayload, signature),
+		"a header without a type":            compactToken(`{"alg":"ES256"}`, specTokenPayload, signature),
+		"a type under another name":          compactToken(`{"TYP":"at+jwt"}`, specTokenPayload, signature),
+		"a payload without a subject":        compactToken(specTokenHeader, `{"exp":1}`, signature),
+		"an empty subject":                   compactToken(specTokenHeader, `{"sub":""}`, signature),
+		"a subject that is not a string":     compactToken(specTokenHeader, `{"sub":7}`, signature),
+		"a payload that is not an object":    compactToken(specTokenHeader, `["sub"]`, signature),
+	} {
+		salt, prefix := sealCacheScope(t, "test-secret", "Bearer "+credential, specCacheBody)
+		wantSalt, wantPrefix := specScopeOf(t, credential)
+		require.JSONEq(t, `"`+wantSalt+`"`, string(salt), "%s: the salt of the credential itself", name)
+		require.Equal(t, wantPrefix, prefix, "%s: the prefix of the credential itself", name)
+	}
 }
 
 func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {

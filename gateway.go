@@ -45,6 +45,10 @@ type GatewayOptions struct {
 	// per process and that every client in the process shares; no environment
 	// variable or file is read. Applications that want a stable secret across
 	// processes or machines pass it here.
+	// The scope also covers the caller: the request's Bearer credential, or
+	// the subject of a credential that is an access token (a JWT of the type
+	// at+jwt), which the client reads without verifying the token, so that a
+	// caller keeps its cache when its token is renewed.
 	// Use an opaque random value, not a raw user ID or API key: the gateway
 	// sees a cache prefix keyed on it, and could test guesses of a guessable
 	// secret and then of the prompt.
