@@ -276,6 +276,31 @@ func TestGatewayHTTPClientServesPinnedModels(t *testing.T) {
 	require.Empty(t, gw.Replicas(), "no replica is verified before it is used, and none for an unpinned model")
 }
 
+// A client whose caller scopes the cache reads no user_cache_secret, so it
+// refuses a request that carries one before it looks for a replica.
+func TestGatewayHTTPClientLeavesTheCacheScopeToItsCaller(t *testing.T) {
+	post := func(callerScopes bool) error {
+		gw, err := NewGatewayHTTPClient(&GatewayOptions{
+			Catalog:           func() Catalog { return Catalog{} },
+			ModelPins:         testModelPins,
+			CallerScopesCache: callerScopes,
+		})
+		require.NoError(t, err)
+		resp, err := gw.Post(gw.BaseURL()+"v1/chat/completions", "application/json", strings.NewReader(`{"model":"absent","user_cache_secret":"end-user"}`))
+		if resp != nil {
+			resp.Body.Close()
+		}
+		return err
+	}
+	err := post(true)
+	require.ErrorIs(t, err, ErrConfiguration)
+	require.ErrorContains(t, err, "user_cache_secret")
+
+	err = post(false)
+	require.ErrorIs(t, err, ErrConfiguration, "the catalog lists no such model")
+	require.NotContains(t, err.Error(), "user_cache_secret", "a client that scopes the cache takes the secret")
+}
+
 func TestNewGatewayHTTPClientRejectsInvalidOptions(t *testing.T) {
 	catalog := func() Catalog { return Catalog{} }
 	for name, opts := range map[string]*GatewayOptions{

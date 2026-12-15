@@ -185,6 +185,9 @@ type Config struct {
 	// UserCacheSecret is the explicit secret; empty selects the secret that
 	// is generated once per process.
 	UserCacheSecret string
+	// CallerScopesCache leaves a request's cache_salt and cache prefix as
+	// the caller sent them, and UserCacheSecret unused.
+	CallerScopesCache bool
 }
 
 // NewTransport copies the policy in c and does no network I/O: the catalog is
@@ -210,6 +213,7 @@ func NewTransport(c Config) (*Transport, error) {
 		routes:  routed,
 		policy:  policy,
 		secret:  cachesecret.Resolve(c.UserCacheSecret),
+		asSent:  c.CallerScopesCache,
 		build: func(r replica) (*verifiedReplicaTransport, error) {
 			e, err := enclave.New(enclave.Config{Host: r.host, FetchAttestation: relay, Pin: r.pin(), Verifier: policy.verifierFor(r), VerificationCheck: c.VerificationCheck, OnVerification: c.OnVerification})
 			if err != nil {
@@ -238,6 +242,7 @@ type Transport struct {
 	routes   *routes
 	policy   gatewayPolicy
 	secret   string
+	asSent   bool // the caller scopes the cache: its cache_salt and cache prefix go out as sent
 	enclaves replicaTable
 	mu       sync.Mutex
 	rerouted map[string]string // cache prefix to host
@@ -715,7 +720,12 @@ func (t *Transport) prepare(req *http.Request) error {
 		if req.Header.Get(modelHeader) == "" && json.Unmarshal(fields["model"], &model) == nil && model != "" {
 			req.Header.Set(modelHeader, model)
 		}
-		if scoped {
+		if _, secret := fields[cachesecret.Field]; scoped && t.asSent && secret {
+			// The secret is the client's to derive a scope from, and this
+			// client derives none: it would send the secret on.
+			return errs.Configuration(fmt.Errorf("the request carries %s, which a client whose caller scopes the cache does not read", cachesecret.Field))
+		}
+		if scoped && !t.asSent {
 			body, err = t.scopeCache(req.Header, req.URL.Path, fields, body)
 			if err != nil {
 				return err

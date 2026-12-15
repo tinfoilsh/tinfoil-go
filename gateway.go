@@ -49,6 +49,20 @@ type GatewayOptions struct {
 	// sees a cache prefix keyed on it, and could test guesses of a guessable
 	// secret and then of the prompt.
 	UserCacheSecret string
+	// CallerScopesCache leaves the prompt-cache scope of every request to
+	// the caller: the client derives no cache_salt and no cache prefix, sends
+	// a request's cache_salt member and X-Tinfoil-Cache-Prefix header as the
+	// caller set them, and does not use UserCacheSecret. It is for a server
+	// that runs in an enclave and scopes the cache of its own users as the
+	// model router does, under a key that stays in the enclave: the gateway
+	// reads the cache prefix, and could test guesses of the prompt against
+	// a prefix whose key it knows. Such a caller derives both from an
+	// identity that lasts longer than a credential, which the client cannot
+	// tell from the credential alone. A request that still carries a
+	// user_cache_secret member is refused with ErrConfiguration, and one
+	// without a cache_salt shares the engine's prompt cache with every
+	// other request that carries none.
+	CallerScopesCache bool
 	// URL is the gateway's URL: its origin, or the URL that it is mounted
 	// under; empty selects Tinfoil's gateway, https://inference-gateway.tinfoil.sh/.
 	// Its path, if any, is where the gateway is mounted, not the API path,
@@ -152,6 +166,7 @@ func NewGatewayHTTPClient(opts *GatewayOptions) (*GatewayHTTPClient, error) {
 		VerificationCheck: opts.VerificationCheck,
 		OnVerification:    opts.OnVerificationAttempt,
 		UserCacheSecret:   opts.UserCacheSecret,
+		CallerScopesCache: opts.CallerScopesCache,
 	})
 	if err != nil {
 		return nil, err

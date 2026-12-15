@@ -384,6 +384,50 @@ func TestSealCacheScopeUsesTheBearerCredential(t *testing.T) {
 	require.NotEqual(t, noKeyPrefix, otherPrefix, "each API key routes on its own prefix")
 }
 
+// A caller that scopes the cache derives the salt and the prefix from what
+// the client cannot see, so the client sends on what the caller sent.
+func TestCallerScopedCacheGoesOutAsSent(t *testing.T) {
+	const callersSalt, callersPrefix = "callers-salt", "callers-prefix"
+	send := func(asSent bool, body string) (map[string]json.RawMessage, string, error) {
+		var fields map[string]json.RawMessage
+		var prefix string
+		seal := sealTestTransport(func(string) (http.RoundTripper, error) {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
+				prefix = req.Header.Get(cachePrefixHeader)
+				return newResponse(http.StatusNoContent, ""), nil
+			}), nil
+		})
+		seal.secret, seal.asSent = "client-secret", asSent
+		req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(body))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer test-api-key")
+		req.Header.Set(cachePrefixHeader, callersPrefix)
+		resp, err := seal.RoundTrip(req)
+		if err != nil {
+			return nil, "", err
+		}
+		resp.Body.Close()
+		return fields, prefix, nil
+	}
+	body := strings.Replace(specCacheBody, "{", `{"cache_salt":"`+callersSalt+`",`, 1)
+
+	fields, prefix, err := send(true, body)
+	require.NoError(t, err)
+	require.JSONEq(t, `"`+callersSalt+`"`, string(fields[cacheSaltField]))
+	require.Equal(t, callersPrefix, prefix)
+
+	fields, prefix, err = send(false, body)
+	require.NoError(t, err)
+	require.NotEqual(t, `"`+callersSalt+`"`, string(fields[cacheSaltField]), "a client that scopes the cache replaces the salt")
+	require.NotEqual(t, callersPrefix, prefix, "a client that scopes the cache replaces the prefix")
+
+	_, _, err = send(true, `{"model":"test-model","user_cache_secret":"end-user"}`)
+	require.ErrorIs(t, err, errs.ErrConfiguration, "the secret would leave the client")
+}
+
 func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {
 	seal := &Transport{}
 	failure := errors.New("verification failed")
