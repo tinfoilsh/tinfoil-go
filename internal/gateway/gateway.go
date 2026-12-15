@@ -720,8 +720,8 @@ func (t *Transport) prepare(req *http.Request) error {
 		if req.Header.Get(modelHeader) == "" && json.Unmarshal(fields["model"], &model) == nil && model != "" {
 			req.Header.Set(modelHeader, model)
 		}
-		if _, secret := fields[cachesecret.Field]; scoped && t.asSent && secret {
-			// The secret is the client's to derive a scope from, and this
+		if _, secret := fields[cachesecret.Field]; t.asSent && secret {
+			// The secret is a client's to derive a scope from, and this
 			// client derives none: it would send the secret on.
 			return errs.Configuration(fmt.Errorf("the request carries %s, which a client whose caller scopes the cache does not read", cachesecret.Field))
 		}

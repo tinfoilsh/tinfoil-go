@@ -388,7 +388,7 @@ func TestSealCacheScopeUsesTheBearerCredential(t *testing.T) {
 // the client cannot see, so the client sends on what the caller sent.
 func TestCallerScopedCacheGoesOutAsSent(t *testing.T) {
 	const callersSalt, callersPrefix = "callers-salt", "callers-prefix"
-	send := func(asSent bool, body string) (map[string]json.RawMessage, string, error) {
+	send := func(asSent bool, path, body string) (map[string]json.RawMessage, string, error) {
 		var fields map[string]json.RawMessage
 		var prefix string
 		seal := sealTestTransport(func(string) (http.RoundTripper, error) {
@@ -400,7 +400,7 @@ func TestCallerScopedCacheGoesOutAsSent(t *testing.T) {
 			}), nil
 		})
 		seal.secret, seal.asSent = "client-secret", asSent
-		req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(body))
+		req, err := http.NewRequest(http.MethodPost, "https://gateway.example"+path, strings.NewReader(body))
 		require.NoError(t, err)
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer test-api-key")
@@ -414,18 +414,20 @@ func TestCallerScopedCacheGoesOutAsSent(t *testing.T) {
 	}
 	body := strings.Replace(specCacheBody, "{", `{"cache_salt":"`+callersSalt+`",`, 1)
 
-	fields, prefix, err := send(true, body)
+	fields, prefix, err := send(true, "/v1/chat/completions", body)
 	require.NoError(t, err)
 	require.JSONEq(t, `"`+callersSalt+`"`, string(fields[cacheSaltField]))
 	require.Equal(t, callersPrefix, prefix)
 
-	fields, prefix, err = send(false, body)
+	fields, prefix, err = send(false, "/v1/chat/completions", body)
 	require.NoError(t, err)
 	require.NotEqual(t, `"`+callersSalt+`"`, string(fields[cacheSaltField]), "a client that scopes the cache replaces the salt")
 	require.NotEqual(t, callersPrefix, prefix, "a client that scopes the cache replaces the prefix")
 
-	_, _, err = send(true, `{"model":"test-model","user_cache_secret":"end-user"}`)
-	require.ErrorIs(t, err, errs.ErrConfiguration, "the secret would leave the client")
+	for _, path := range []string{"/v1/chat/completions", "/v1/embeddings"} {
+		_, _, err = send(true, path, `{"model":"test-model","user_cache_secret":"end-user"}`)
+		require.ErrorIs(t, err, errs.ErrConfiguration, "%s: the secret would leave the client", path)
+	}
 }
 
 func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {

@@ -58,10 +58,10 @@ type GatewayOptions struct {
 	// reads the cache prefix, and could test guesses of the prompt against
 	// a prefix whose key it knows. Such a caller derives both from an
 	// identity that lasts longer than a credential, which the client cannot
-	// tell from the credential alone. A request that still carries a
-	// user_cache_secret member is refused with ErrConfiguration, and one
-	// without a cache_salt shares the engine's prompt cache with every
-	// other request that carries none.
+	// tell from the credential alone. A request whose JSON object body still
+	// carries a user_cache_secret member is refused with ErrConfiguration,
+	// whatever its path, and one without a cache_salt shares the engine's
+	// prompt cache with every other request that carries none.
 	CallerScopesCache bool
 	// URL is the gateway's URL: its origin, or the URL that it is mounted
 	// under; empty selects Tinfoil's gateway, https://inference-gateway.tinfoil.sh/.
