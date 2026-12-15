@@ -59,7 +59,8 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 // GetWithHeader fetches target as Get does, and also returns the headers of a
 // successful response.
 func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
-	return get(ctx, target, nil, RefuseInsecureRedirects, limit, what)
+	body, header, _, err := get(ctx, target, nil, RefuseInsecureRedirects, limit, what)
+	return body, header, err
 }
 
 // StatusError is the cause of the network error that a fetch reports for a
@@ -75,21 +76,23 @@ func (e *StatusError) Error() string {
 }
 
 // GetWithRequestHeader fetches target as GetWithHeader does, with the fields
-// of request added to the request's headers. Those may carry a credential,
+// of request added to the request's headers, and also returns the status
+// code of a successful response. Those may carry a credential,
 // so it follows no redirect: one is a network error, and nothing is sent to
 // its target.
-func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, error) {
+func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, int, error) {
 	return get(ctx, target, request, refuseRedirects, limit, what)
 }
 
 // get fetches target with the fields of request added to the request's
-// headers, and follows the redirects that checkRedirect accepts.
-func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, limit int, what string) ([]byte, http.Header, error) {
+// headers, and follows the redirects that checkRedirect accepts. It returns
+// the body, the headers and the status code of a successful response.
+func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, limit int, what string) ([]byte, http.Header, int, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
 	if err != nil {
-		return nil, nil, errs.Configuration(err)
+		return nil, nil, 0, errs.Configuration(err)
 	}
 	for name, values := range request {
 		req.Header[name] = values
@@ -121,22 +124,22 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	client.CheckRedirect = checkRedirect
 	resp, err := client.Do(req)
 	if err != nil {
-		return nil, nil, errs.Interrupted(ctx, err)
+		return nil, nil, 0, errs.Interrupted(ctx, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode > 299 {
-		return nil, nil, errs.Network(&StatusError{Target: target, Code: resp.StatusCode, Status: resp.Status})
+		return nil, nil, 0, errs.Network(&StatusError{Target: target, Code: resp.StatusCode, Status: resp.Status})
 	}
 	// LimitReader truncates silently. Reading one byte past the limit tells an
 	// oversized response apart from one of exactly the maximum size.
 	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
-		return nil, nil, errs.Interrupted(ctx, err)
+		return nil, nil, 0, errs.Interrupted(ctx, err)
 	}
 	if len(body) > limit {
-		return nil, nil, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
+		return nil, nil, 0, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
 	}
-	return body, resp.Header, nil
+	return body, resp.Header, resp.StatusCode, nil
 }
 
 // RefuseInsecureRedirects is an http.Client CheckRedirect that refuses a

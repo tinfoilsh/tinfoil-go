@@ -614,22 +614,35 @@ func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (rep
 // timestamped document first, which the gateway can answer without the
 // replica, and with a nonce when that fails in any way. A replica whose
 // answer to a nonce fails is left out of the next answer, up to
-// maxPickAttempts answers.
+// maxPickAttempts answers. Each request lists the model's replicas that the
+// transport holds a verification of, which the gateway can then select
+// without a document, until such an answer selects nothing: the gateway is
+// then asked again, once, and without the list from there on.
 func (t *Transport) picked(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
 	var exclude []string
 	var failure error
-	for range maxPickAttempts {
-		answer, err := t.pick(ctx, c, prefix, nil, exclude)
+	list := true
+	for attempts := 0; attempts < maxPickAttempts; {
+		var verified []string
+		if list {
+			verified = t.verifiedLabels(c.model, exclude)
+		}
+		answer, err := t.pick(ctx, c, prefix, nil, exclude, verified)
 		if (err != nil || answer.failure != nil) && ctx.Err() == nil {
 			nonce, nonceErr := document.RandomNonce()
 			if nonceErr != nil {
 				return replica{}, nil, nonceErr
 			}
-			answer, err = t.pick(ctx, c, prefix, nonce, exclude)
+			answer, err = t.pick(ctx, c, prefix, nonce, exclude, verified)
 		}
 		if err != nil {
 			return replica{}, nil, err
 		}
+		if answer.nothing {
+			list = false
+			continue
+		}
+		attempts++
 		if failure = answer.failure; failure != nil {
 			if ctx.Err() != nil {
 				return replica{}, nil, failure
@@ -649,12 +662,18 @@ type pickAnswer struct {
 	replica   replica
 	transport *verifiedReplicaTransport
 	failure   error
+	// nothing is an answer without a document that selects no replica.
+	nothing bool
 }
 
 // pick asks the gateway once and verifies the replica that it names: by its
-// document for nonce, or by its timestamped document when nonce is nil.
-func (t *Transport) pick(ctx context.Context, c caller, prefix string, nonce []byte, exclude []string) (pickAnswer, error) {
-	label, entry, doc, err := t.routes.pick(ctx, c, prefix, nonce, exclude)
+// document for nonce, or by its timestamped document when nonce is nil. An
+// answer without a document to a request that lists verified selects the
+// replica that it names only when the request listed the replica and the
+// transport holds a valid verification of it under the policy resolved for
+// the model, and nothing is fetched or verified for it.
+func (t *Transport) pick(ctx context.Context, c caller, prefix string, nonce []byte, exclude, verified []string) (pickAnswer, error) {
+	label, entry, doc, err := t.routes.pick(ctx, c, prefix, nonce, exclude, verified)
 	if err != nil {
 		return pickAnswer{}, err
 	}
@@ -663,6 +682,14 @@ func (t *Transport) pick(ctx context.Context, c caller, prefix string, nonce []b
 		return pickAnswer{}, err
 	}
 	r.host = label
+	if doc == nil && len(verified) > 0 {
+		if slices.Contains(verified, label) {
+			if rt, kept := t.enclaves.load(r); kept && rt.currentVerification() != nil {
+				return pickAnswer{replica: r, transport: rt}, nil
+			}
+		}
+		return pickAnswer{nothing: true}, nil
+	}
 	rt, err := t.enclave(r)
 	if err != nil {
 		return pickAnswer{}, err
@@ -678,6 +705,25 @@ func (t *Transport) pick(ctx context.Context, c caller, prefix string, nonce []b
 		_, answer.failure = rt.verifyDocument(ctx, doc, nonce)
 	}
 	return answer, nil
+}
+
+// verifiedLabels returns the labels of the replicas that the gateway has
+// named for model and that the transport holds a valid verification of, the
+// most recently used first, without those in exclude and up to
+// maxVerifiedLabels. Every replica that the transport keeps for a model is
+// one that the gateway named for it.
+func (t *Transport) verifiedLabels(model string, exclude []string) []string {
+	var labels []string
+	for _, kept := range t.enclaves.all() {
+		label := kept.replica.host
+		if kept.replica.model != model || slices.Contains(exclude, label) || slices.Contains(labels, label) || kept.transport.currentVerification() == nil {
+			continue
+		}
+		if labels = append(labels, label); len(labels) == maxVerifiedLabels {
+			break
+		}
+	}
+	return labels
 }
 
 func (t *Transport) prepare(req *http.Request) error {
