@@ -3,12 +3,14 @@ package fetch
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"io"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -332,6 +334,49 @@ func TestFetchSendsNoCookies(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "document", string(body))
 	require.Empty(t, cookie, "the application's cookies must not be sent")
+}
+
+// A fetch reports an error status as a network error whose cause names the
+// status. A fetch with request headers also keeps the answer of a client or
+// server error, within the size limit of the fetch.
+func TestFetchWithRequestHeaderKeepsAnErrorAnswer(t *testing.T) {
+	const limit = 16
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/unavailable":
+			w.Header().Set("Retry-After", "7")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("try again"))
+		case "/oversized":
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write(make([]byte, limit+1))
+		default:
+			w.WriteHeader(http.StatusNotModified)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var status *StatusError
+	_, _, err := GetWithRequestHeader(t.Context(), srv.URL+"/unavailable", nil, limit, "answer")
+	testutil.RequireCategory(t, err, errs.ErrNetwork)
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, []string{"503", "7", "try again"}, []string{strconv.Itoa(status.Code), status.Header.Get("Retry-After"), string(status.Body)})
+
+	_, _, err = GetWithHeader(t.Context(), srv.URL+"/unavailable", limit, "answer")
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, http.StatusServiceUnavailable, status.Code)
+	require.Nil(t, status.Header, "a fetch without request headers reads no error answer")
+	require.Nil(t, status.Body)
+
+	_, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/unchanged", nil, limit, "answer")
+	require.ErrorAs(t, err, &status)
+	require.Equal(t, http.StatusNotModified, status.Code)
+	require.Nil(t, status.Header, "a status that is neither a client nor a server error has no answer to keep")
+
+	_, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/oversized", nil, limit, "answer")
+	testutil.RequireCategory(t, err, errs.ErrNetwork)
+	require.ErrorContains(t, err, "answer exceeds 16 bytes")
+	require.False(t, errors.As(err, new(*StatusError)), "an oversized error answer is not kept")
 }
 
 // The attestation fetch, direct or through a relay, isn't pinned, so it keeps

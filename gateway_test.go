@@ -2,17 +2,22 @@ package tinfoil
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
 	"github.com/stretchr/testify/require"
+	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
 // TestGatewayEndpointsJoinUnderItsURL runs a gateway client against a fake
@@ -114,4 +119,277 @@ func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
 		require.ErrorContains(t, err, "refusing to send request")
 		require.Equal(t, []string{"https://gateway.example/v1/models"}, sent, "the redirect to %s is not followed", location)
 	}
+}
+
+const jsonType = "application/json"
+
+// gatewayAnswer is an answer of a refusingGateway.
+type gatewayAnswer struct {
+	status int
+	header map[string]string
+	body   string
+}
+
+// The answers of a gateway that refuses to select a replica: for a model that
+// it does not serve, and for one without a healthy replica. A gateway
+// without timestamped documents answers the request for one otherwise.
+var (
+	unknownModel  = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": jsonType, "X-Request-Id": "selection"}, `{"error":{"message":"unknown model","type":"invalid_request_error"}}`}
+	noReplica     = gatewayAnswer{http.StatusServiceUnavailable, map[string]string{"Content-Type": jsonType, "Retry-After": "7"}, `{"error":{"message":"no healthy replicas","type":"server_error"}}`}
+	noTimestamped = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, "no timestamped document"}
+)
+
+// refusingGateway is a fake gateway that selects no replica. It answers the
+// request for a replica's timestamped document with one answer and every
+// other request with another, and records the requests that it receives.
+type refusingGateway struct {
+	*testutil.TLSServer
+	mu       sync.Mutex
+	received []string
+}
+
+func newRefusingGateway(t *testing.T, timestamped, other gatewayAnswer) *refusingGateway {
+	t.Helper()
+	g := &refusingGateway{}
+	g.TLSServer = testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		g.received = append(g.received, r.Method+" "+r.URL.Path)
+		g.mu.Unlock()
+		answer := other
+		if r.URL.Path == "/replica-attestation/timestamped" {
+			answer = timestamped
+		}
+		for name, value := range answer.header {
+			w.Header().Set(name, value)
+		}
+		w.WriteHeader(answer.status)
+		_, _ = io.WriteString(w, answer.body)
+	}))
+	testutil.TrustInDefaultTransport(t, g.Roots())
+	return g
+}
+
+// requests returns the method and path of each request that g received.
+func (g *refusingGateway) requests() []string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.received)
+}
+
+// selection is what a refusingGateway receives from a client that asks it for
+// a replica and sends nothing else.
+var selection = []string{"GET /replica-attestation/timestamped", "GET /replica-attestation"}
+
+// A gateway that refuses to select a replica for a request has answered the
+// request: the client returns its answer to the request with a nonce as the
+// request's response, and verifies and seals nothing.
+func TestAGatewaysRefusalToSelectAReplicaIsTheRequestsResponse(t *testing.T) {
+	for name, refusal := range map[string]gatewayAnswer{
+		"a model that the gateway does not serve": unknownModel,
+		"a model without a healthy replica":       noReplica,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			require.NoError(t, err, "the gateway's answer is no SDK error")
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, refusal.status, resp.StatusCode)
+			require.Equal(t, fmt.Sprintf("%d %s", refusal.status, http.StatusText(refusal.status)), resp.Status)
+			require.Equal(t, refusal.body, string(body), "the answer to the request with a nonce, not to the one for a timestamped document")
+			for name, value := range refusal.header {
+				require.Equal(t, value, resp.Header.Get(name), name)
+			}
+			require.Equal(t, selection, g.requests(), "nothing is sealed or sent on")
+			require.Empty(t, gw.Replicas(), "nothing is verified")
+		})
+	}
+}
+
+// A timestamped document that fails verification does not give its replica
+// up: the client asks with a nonce before it does, and the gateway's refusal
+// of that request is the request's response.
+func TestAGatewaysRefusalAfterATimestampedDocumentThatFailsIsTheResponse(t *testing.T) {
+	stale := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+	g := newRefusingGateway(t, stale, noReplica)
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+	require.NoError(t, err)
+	resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, noReplica.status, resp.StatusCode)
+	require.Equal(t, noReplica.header["Retry-After"], resp.Header.Get("Retry-After"))
+	require.Equal(t, selection, g.requests())
+}
+
+// Through an OpenAIClient the gateway's refusal is the library's API error,
+// as an error status of the API is, and no SDK error.
+func TestAGatewaysRefusalIsAnAPIErrorThroughAnOpenAIClient(t *testing.T) {
+	for name, refusal := range map[string]gatewayAnswer{
+		"a model that the gateway does not serve": unknownModel,
+		"a model without a healthy replica":       noReplica,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			client, err := NewOpenAIClient(gw, option.WithMaxRetries(0))
+			require.NoError(t, err)
+			_, err = client.Chat.Completions.New(t.Context(), openai.ChatCompletionNewParams{
+				Model:    "m",
+				Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("hello")},
+			})
+			var apiErr *openai.Error
+			require.ErrorAs(t, err, &apiErr)
+			require.Equal(t, refusal.status, apiErr.StatusCode)
+			require.Equal(t, refusal.header["Retry-After"], apiErr.Response.Header.Get("Retry-After"))
+			var sdkErr *Error
+			require.False(t, errors.As(err, &sdkErr), "no SDK error: %v", err)
+			for _, category := range []error{ErrConfiguration, ErrNetwork, ErrAttestation} {
+				require.NotErrorIs(t, err, category)
+			}
+			require.Equal(t, selection, g.requests())
+		})
+	}
+}
+
+// A verification that no request started has no response to carry the
+// gateway's refusal, which is an error as before: a configuration error for
+// a model that the gateway does not serve, and a network error otherwise.
+func TestAGatewaysRefusalOfAVerificationIsAnError(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		refusal  gatewayAnswer
+		category error
+	}{
+		{"a model that the gateway does not serve", unknownModel, ErrConfiguration},
+		{"a model without a healthy replica", noReplica, ErrNetwork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, tc.refusal)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			_, err = gw.EnsureVerified(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+			require.IsType(t, &Error{}, err, "the SDK error itself, which holds no answer")
+			_, err = gw.Reverify(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+			require.IsType(t, &Error{}, err)
+		})
+	}
+}
+
+// A redirect is not the gateway's answer to the caller's request: the request
+// for a replica carries the credential, so nothing follows it, and the
+// caller's request fails with a network error.
+func TestAGatewaysRedirectOfASelectionIsANetworkError(t *testing.T) {
+	for name, redirect := range map[string]gatewayAnswer{
+		"a redirect":                      {http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""},
+		"a status that redirects nowhere": {http.StatusNotModified, map[string]string{"Content-Type": jsonType}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, noTimestamped, redirect)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			testutil.RequireCategory(t, err, ErrNetwork)
+			require.Nil(t, resp)
+			require.Equal(t, selection, g.requests(), "nothing is sent on, or to the redirect's target")
+		})
+	}
+}
+
+// A replica that fails verification is what a request fails with, though the
+// gateway then refuses to select another one: its refusal does not replace
+// the failure. A later request for a replica that fails in another way is
+// reported as it is.
+func TestAGatewaysRefusalDoesNotReplaceAReplicasFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		later    gatewayAnswer
+		category error
+	}{
+		{"a refusal to select another replica", noReplica, ErrAttestation},
+		{"a redirect of the next selection", gatewayAnswer{http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""}, ErrNetwork},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var mu sync.Mutex
+			var excluded []string
+			server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				exclude := r.URL.Query().Get("exclude")
+				mu.Lock()
+				excluded = append(excluded, exclude)
+				mu.Unlock()
+				answer := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+				if exclude != "" {
+					answer = tc.later
+				}
+				for name, value := range answer.header {
+					w.Header().Set(name, value)
+				}
+				w.WriteHeader(answer.status)
+				_, _ = io.WriteString(w, answer.body)
+			}))
+			testutil.TrustInDefaultTransport(t, server.Roots())
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
+			require.NoError(t, err)
+
+			resp, err := gw.Post(server.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			testutil.RequireCategory(t, err, tc.category)
+			require.Nil(t, resp)
+			mu.Lock()
+			require.Equal(t, []string{"", "", "replica", "replica"}, excluded, "the gateway is asked again once the replica that failed is left out")
+			mu.Unlock()
+
+			_, err = gw.EnsureVerified(t.Context(), "m")
+			testutil.RequireCategory(t, err, tc.category)
+		})
+	}
+}
+
+// A request that names no model has no replica to be sealed to. The client
+// refuses it before it asks the gateway, which would answer as it answers
+// for a model that it does not serve.
+func TestARequestThatNamesNoModelIsRefusedBeforeTheGateway(t *testing.T) {
+	var asked atomic.Int64
+	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		http.NotFound(w, r)
+	}))
+	testutil.TrustInDefaultTransport(t, server.Roots())
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL})
+	require.NoError(t, err)
+	withCatalog, err := NewGatewayHTTPClient(&GatewayOptions{URL: server.URL, Catalog: func() Catalog { return Catalog{} }})
+	require.NoError(t, err)
+	post := func(client *GatewayHTTPClient, body string) func() error {
+		return func() error {
+			_, err := client.Post(server.URL+"/v1/chat/completions", jsonType, strings.NewReader(body))
+			return err
+		}
+	}
+	for name, refused := range map[string]func() error{
+		"a body that is not JSON":                     post(gw, "not JSON"),
+		"a JSON body without a model":                 post(gw, `{"messages": []}`),
+		"a JSON body with a blank model":              post(gw, `{"model": " "}`),
+		"a body that is not JSON, with a catalog":     post(withCatalog, "not JSON"),
+		"a JSON body without a model, with a catalog": post(withCatalog, `{"messages": []}`),
+		"a verification of no model": func() error {
+			_, err := gw.EnsureVerified(t.Context(), "")
+			return err
+		},
+		"another verification of no model": func() error {
+			_, err := gw.Reverify(t.Context(), "")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			err := refused()
+			testutil.RequireCategory(t, err, ErrConfiguration)
+			require.ErrorContains(t, err, "names no model")
+		})
+	}
+	require.Zero(t, asked.Load(), "the gateway is asked nothing")
 }
