@@ -59,7 +59,7 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 // GetWithHeader fetches target as Get does, and also returns the headers of a
 // successful response.
 func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
-	body, header, _, err := get(ctx, target, nil, RefuseInsecureRedirects, limit, what)
+	body, header, _, err := get(ctx, target, nil, RefuseInsecureRedirects, false, limit, what)
 	return body, header, err
 }
 
@@ -69,6 +69,10 @@ type StatusError struct {
 	Target string
 	Code   int
 	Status string
+	// Header and Body are the response's headers and body, which
+	// GetWithRequestHeader keeps for a client or server error.
+	Header http.Header
+	Body   []byte
 }
 
 func (e *StatusError) Error() string {
@@ -79,15 +83,18 @@ func (e *StatusError) Error() string {
 // of request added to the request's headers, and also returns the status
 // code of a successful response. Those may carry a credential,
 // so it follows no redirect: one is a network error, and nothing is sent to
-// its target.
+// its target. The StatusError of a client or server error keeps the
+// response's headers and its body, of at most limit bytes.
 func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, int, error) {
-	return get(ctx, target, request, refuseRedirects, limit, what)
+	return get(ctx, target, request, refuseRedirects, true, limit, what)
 }
 
 // get fetches target with the fields of request added to the request's
 // headers, and follows the redirects that checkRedirect accepts. It returns
-// the body, the headers and the status code of a successful response.
-func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, limit int, what string) ([]byte, http.Header, int, error) {
+// the body, the headers and the status code of a successful response. With
+// keepErrorAnswer, the StatusError of a client or server error keeps the
+// response's headers and body.
+func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, keepErrorAnswer bool, limit int, what string) ([]byte, http.Header, int, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
@@ -127,7 +134,8 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 		return nil, nil, 0, errs.Interrupted(ctx, err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode > 299 {
+	failed := resp.StatusCode > 299
+	if failed && (!keepErrorAnswer || resp.StatusCode < http.StatusBadRequest) {
 		return nil, nil, 0, errs.Network(&StatusError{Target: target, Code: resp.StatusCode, Status: resp.Status})
 	}
 	// LimitReader truncates silently. Reading one byte past the limit tells an
@@ -138,6 +146,9 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	}
 	if len(body) > limit {
 		return nil, nil, 0, errs.Network(fmt.Errorf("%s exceeds %d bytes", what, limit))
+	}
+	if failed {
+		return nil, nil, 0, errs.Network(&StatusError{Target: target, Code: resp.StatusCode, Status: resp.Status, Header: resp.Header, Body: body})
 	}
 	return body, resp.Header, resp.StatusCode, nil
 }

@@ -550,6 +550,20 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	require.ErrorIs(t, err, errs.ErrConfiguration, "a model that the gateway does not serve is the caller's to fix")
 	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nonce[:8], nil, nil)
 	require.ErrorIs(t, err, errs.ErrConfiguration)
+
+	answer = func() *http.Response {
+		resp := newResponse(http.StatusServiceUnavailable, "no healthy replicas")
+		resp.Header.Set("Retry-After", "7")
+		return resp
+	}
+	var refused *refusal
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nonce, nil, nil)
+	require.ErrorIs(t, err, errs.ErrNetwork)
+	require.ErrorAs(t, err, &refused, "an error answer to a request with a nonce comes with its error")
+	require.Equal(t, []string{"7", "no healthy replicas"}, []string{refused.answer.Header.Get("Retry-After"), string(refused.answer.Body)})
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, "", nil, nil, nil)
+	require.ErrorIs(t, err, errs.ErrNetwork)
+	require.False(t, errors.As(err, new(*refusal)), "an error answer to a request for a timestamped document is only a failure of that request")
 }
 
 // The request for a replica carries the caller's credential, so a redirect of

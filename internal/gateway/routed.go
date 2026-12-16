@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -139,6 +141,34 @@ func (rs *routes) remove(key callerKey, r replica) {
 	rs.known[key] = rest
 }
 
+// refusal is the gateway's answer, with a client or server error status, to
+// a request for a replica with a nonce. For a caller's request it is the
+// gateway's answer to that request, and err is what it amounts to for a
+// verification that no request started.
+type refusal struct {
+	answer *fetch.StatusError
+	err    error
+}
+
+func (r *refusal) Error() string { return r.err.Error() }
+func (r *refusal) Unwrap() error { return r.err }
+
+// response returns the gateway's answer as the response to req: its status,
+// its headers and its body, none of which is authenticated.
+func (r *refusal) response(req *http.Request) *http.Response {
+	return &http.Response{
+		Status:        r.answer.Status,
+		StatusCode:    r.answer.Code,
+		Proto:         req.Proto,
+		ProtoMajor:    req.ProtoMajor,
+		ProtoMinor:    req.ProtoMinor,
+		Header:        r.answer.Header.Clone(),
+		Body:          io.NopCloser(bytes.NewReader(r.answer.Body)),
+		ContentLength: int64(len(r.answer.Body)),
+		Request:       req,
+	}
+}
+
 // fetchReplica asks the gateway at baseURL for a replica for c's request with
 // prefix, leaving out the replicas labelled in exclude, and returns the
 // replica's label, the repository and project to verify it against, and its
@@ -149,6 +179,8 @@ func (rs *routes) remove(key callerKey, r replica) {
 // The request lists the replicas labelled in verified as ones that the
 // client has verified. A gateway that selects one of them may answer 204,
 // without its document, and the document returned is then nil.
+// The error for a client or server error status in answer to a request with
+// a nonce is a refusal, which holds the answer.
 func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
 	if nonce != nil && len(nonce) != document.NonceSize {
 		return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
@@ -183,7 +215,10 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, prefix string, 
 	if err != nil {
 		var status *fetch.StatusError
 		if errors.As(err, &status) && status.Code == http.StatusNotFound {
-			return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("model %q is not served by the gateway", c.model))
+			err = errs.Configuration(fmt.Errorf("model %q is not served by the gateway", c.model))
+		}
+		if nonce != nil && status != nil && status.Code >= http.StatusBadRequest {
+			err = &refusal{answer: status, err: err}
 		}
 		return "", CatalogEntry{}, nil, err
 	}
