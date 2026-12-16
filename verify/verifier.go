@@ -246,6 +246,11 @@ func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationT
 // at the time it binds. An accepted document returns that time, and the
 // caller decides whether it is recent enough.
 func (v *Verifier) VerifyV3Dated(docBytes, nonce []byte, pin Pin) (*VerificationReport, time.Time, error) {
+	// The verification time comes from the document, so the document is
+	// parsed before appraisal, but only for a usable verifier and pin.
+	if err := v.preflight(pin); err != nil {
+		return nil, time.Time{}, err
+	}
 	doc, parseErr := document.ParseDated(docBytes, nonce)
 	issuedAt, _ := doc.IssuedAt()
 	report, err := v.appraise(func() (*document.Document, error) { return doc, parseErr }, pin, issuedAt)
@@ -304,25 +309,31 @@ type endorsementResult struct {
 	freshnessExpiresAt time.Time
 }
 
+// preflight returns a UsageError for a verifier or a pin that is wrong for
+// any document.
+func (v *Verifier) preflight(pin Pin) error {
+	if v == nil || v.endorsements == nil || v.configVerifier == nil || v.freshnessVerifier == nil {
+		return &UsageError{Err: fmt.Errorf("verifier must be built with NewVerifier")}
+	}
+	if err := v.requirePin(pin); err != nil {
+		return err
+	}
+	if pin.Repo != "" {
+		if _, err := endorsement.ParseReference(pin.Repo); err != nil {
+			return usageError(err)
+		}
+	}
+	_, err := v.referencePins(pin.Project)
+	return err
+}
+
 // verifyV3 is VerifyV3 before classification: it returns the error a stage
 // reported, a plain error for a rejected document or a UsageError for a
 // caller's mistake, and the layer of that stage. It records each step that
 // passes, and the facts that the step establishes, in steps, from the values
 // that the step already computes.
 func (v *Verifier) verifyV3(parse func() (*document.Document, error), pin Pin, now time.Time, steps *reportBuilder) (*VerifiedFacts, Layer, error) {
-	if v == nil || v.endorsements == nil || v.configVerifier == nil || v.freshnessVerifier == nil {
-		return nil, "", &UsageError{Err: fmt.Errorf("verifier must be built with NewVerifier")}
-	}
-	// A malformed pin is a usage error for any document.
-	if err := v.requirePin(pin); err != nil {
-		return nil, LayerProvenance, err
-	}
-	if pin.Repo != "" {
-		if _, err := endorsement.ParseReference(pin.Repo); err != nil {
-			return nil, LayerProvenance, usageError(err)
-		}
-	}
-	if _, err := v.referencePins(pin.Project); err != nil {
+	if err := v.preflight(pin); err != nil {
 		return nil, LayerProvenance, err
 	}
 	doc, err := parse()
