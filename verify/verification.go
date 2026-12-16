@@ -165,8 +165,9 @@ type VerificationMetadata struct {
 	// Verifier identifies the SDK that performed the verification.
 	Verifier SoftwareIdentity
 	// VerifiedAt is the instant that the document was appraised at: read once from
-	// the local clock by VerifyV3, or the caller's verificationTime for
-	// VerifyV3At. It is not a freshness guarantee.
+	// the local clock by VerifyV3, the caller's verificationTime for
+	// VerifyV3At, or the time the document binds for VerifyV3Internal. It is
+	// not a freshness guarantee.
 	VerifiedAt time.Time
 	// Host is the enclave that the client contacted for the document, a host
 	// with an optional port: for a router client the router that it chose, and

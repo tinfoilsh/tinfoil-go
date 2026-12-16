@@ -204,6 +204,9 @@ func (v *Verifier) VerifyV3(docBytes, nonce []byte, pin Pin) (*VerificationRepor
 // earlier time accepts collateral that has since expired or been revoked, so
 // live clients use VerifyV3.
 func (v *Verifier) VerifyV3At(docBytes, nonce []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
+	if verificationTime.IsZero() {
+		return nil, &UsageError{Err: fmt.Errorf("verification time must not be zero")}
+	}
 	return v.appraise(func() (*document.Document, error) { return document.Parse(docBytes, nonce) }, pin, verificationTime)
 }
 
@@ -237,23 +240,19 @@ func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationT
 	}, pin, verificationTime)
 }
 
-// VerifyV3InternalAt is VerifyV3At for an internal document, which binds the
-// attester's time as well as the caller's nonce. The document is rejected
-// unless that time lies within TimestampedMaxAge before and
-// TimestampedMaxAhead after verificationTime. To check a document at the
-// time it binds, pass that time, which document.ParseInternal reads from the
-// document.
-func (v *Verifier) VerifyV3InternalAt(docBytes, nonce []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
-	return v.appraise(func() (*document.Document, error) {
-		doc, err := document.ParseInternal(docBytes, nonce)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkIssuedAt(doc, verificationTime); err != nil {
-			return nil, err
-		}
-		return doc, nil
-	}, pin, verificationTime)
+// VerifyV3Internal is VerifyV3At for an internal document, which binds the
+// attester's time as well as the caller's nonce. That time is the
+// verification time: the document is accepted only if its collateral holds
+// at the time it binds. An accepted document returns that time, and the
+// caller decides whether it is recent enough.
+func (v *Verifier) VerifyV3Internal(docBytes, nonce []byte, pin Pin) (*VerificationReport, time.Time, error) {
+	doc, parseErr := document.ParseInternal(docBytes, nonce)
+	issuedAt, _ := doc.IssuedAt()
+	report, err := v.appraise(func() (*document.Document, error) { return doc, parseErr }, pin, issuedAt)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	return report, issuedAt, nil
 }
 
 // checkIssuedAt rejects a document whose time lies outside
@@ -313,9 +312,6 @@ type endorsementResult struct {
 func (v *Verifier) verifyV3(parse func() (*document.Document, error), pin Pin, now time.Time, steps *reportBuilder) (*VerifiedFacts, Layer, error) {
 	if v == nil || v.endorsements == nil || v.configVerifier == nil || v.freshnessVerifier == nil {
 		return nil, "", &UsageError{Err: fmt.Errorf("verifier must be built with NewVerifier")}
-	}
-	if now.IsZero() {
-		return nil, "", &UsageError{Err: fmt.Errorf("verification time must not be zero")}
 	}
 	// A malformed pin is a usage error for any document.
 	if err := v.requirePin(pin); err != nil {
