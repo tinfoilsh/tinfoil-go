@@ -286,7 +286,7 @@ func TestCheckTimestampedEnvelopeStage(t *testing.T) {
 	require.Equal(t, "ENVELOPE_REJECTED", out.Rejection.Code)
 }
 
-func TestCheckLocalEnvelopeStage(t *testing.T) {
+func TestCheckInternalEnvelopeStage(t *testing.T) {
 	quote := func([64]byte) (string, []byte, error) {
 		return document.SEVSNPReportV1Format, []byte("report"), nil
 	}
@@ -295,10 +295,10 @@ func TestCheckLocalEnvelopeStage(t *testing.T) {
 		t.Helper()
 		doc, err := document.Build(in, quote)
 		require.NoError(t, err)
-		return Run(StageCheckLocal, Input{SchemaVersion: SchemaVersion, DocumentB64: base64.StdEncoding.EncodeToString(doc), NonceHex: hex.EncodeToString(nonce)})
+		return Run(StageCheckInternal, Input{SchemaVersion: SchemaVersion, DocumentB64: base64.StdEncoding.EncodeToString(doc), NonceHex: hex.EncodeToString(nonce)})
 	}
 
-	out, code := run(document.BuildInput{Local: true, Nonce: nonce, IssuedAt: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)})
+	out, code := run(document.BuildInput{Internal: true, Nonce: nonce, IssuedAt: time.Date(2026, 12, 12, 1, 2, 3, 0, time.UTC)})
 	require.Equal(t, ExitAccepted, code)
 	require.Equal(t, "2026-12-12T01:02:03Z", out.Outputs.Timestamp)
 
@@ -317,5 +317,5 @@ func TestNewStagesAdvertised(t *testing.T) {
 	require.Contains(t, stages, StageVerifyTimestamp)
 	require.Contains(t, stages, StageAuthenticateContainers)
 	require.Contains(t, stages, StageCheckTimestamped)
-	require.Contains(t, stages, StageCheckLocal)
+	require.Contains(t, stages, StageCheckInternal)
 }

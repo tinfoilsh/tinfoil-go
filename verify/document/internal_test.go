@@ -12,23 +12,23 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// buildLocal returns a local document for testNonce issued at testIssuedAt
+// buildInternal returns an internal document for testNonce issued at testIssuedAt
 // and the REPORT_DATA its quote signed.
-func buildLocal(t *testing.T) ([]byte, [64]byte) {
+func buildInternal(t *testing.T) ([]byte, [64]byte) {
 	t.Helper()
 	var signed [64]byte
-	docBytes, err := Build(BuildInput{Local: true, Nonce: testNonce(), IssuedAt: testIssuedAt, CryptoMaterial: testCryptoMaterial()},
+	docBytes, err := Build(BuildInput{Internal: true, Nonce: testNonce(), IssuedAt: testIssuedAt, CryptoMaterial: testCryptoMaterial()},
 		fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), &signed))
 	require.NoError(t, err)
 	return docBytes, signed
 }
 
-func TestLocalDocumentRoundTrip(t *testing.T) {
-	docBytes, signed := buildLocal(t)
+func TestInternalDocumentRoundTrip(t *testing.T) {
+	docBytes, signed := buildInternal(t)
 	assert.Contains(t, string(docBytes), `"nonce":"`+hex.EncodeToString(testNonce())+`"`)
 	assert.Contains(t, string(docBytes), `"issued_at":"`+hex.EncodeToString(TimestampNonce(testIssuedAt)[24:])+`"`)
 
-	doc, err := ParseLocal(docBytes, testNonce())
+	doc, err := ParseInternal(docBytes, testNonce())
 	require.NoError(t, err)
 	issuedAt, ok := doc.IssuedAt()
 	require.True(t, ok)
@@ -38,66 +38,66 @@ func TestLocalDocumentRoundTrip(t *testing.T) {
 	assert.Equal(t, signed, reportData, "the quote signs the REPORT_DATA a verifier recomputes")
 }
 
-func TestLocalNonceBindsTheTimeAndTheNonce(t *testing.T) {
+func TestInternalNonceBindsTheTimeAndTheNonce(t *testing.T) {
 	var seconds [8]byte
 	binary.BigEndian.PutUint64(seconds[:], uint64(testIssuedAt.Unix()))
 	want := sha256.Sum256(append(append([]byte(ReportDataV3Algorithm), seconds[:]...), testNonce()...))
-	assert.Equal(t, want[:], LocalNonce(testIssuedAt, testNonce()))
+	assert.Equal(t, want[:], InternalNonce(testIssuedAt, testNonce()))
 
 	other := testNonce()
 	other[0] ^= 1
-	assert.NotEqual(t, LocalNonce(testIssuedAt, testNonce()), LocalNonce(testIssuedAt, other))
-	assert.NotEqual(t, LocalNonce(testIssuedAt, testNonce()), LocalNonce(testIssuedAt.Add(time.Second), testNonce()))
+	assert.NotEqual(t, InternalNonce(testIssuedAt, testNonce()), InternalNonce(testIssuedAt, other))
+	assert.NotEqual(t, InternalNonce(testIssuedAt, testNonce()), InternalNonce(testIssuedAt.Add(time.Second), testNonce()))
 }
 
-func TestLocalDocumentsDoNotPassForOtherKinds(t *testing.T) {
-	local, signedLocal := buildLocal(t)
+func TestInternalDocumentsDoNotPassForOtherKinds(t *testing.T) {
+	internal, signedInternal := buildInternal(t)
 	timestamped, _ := buildTimestamped(t)
 	nonce := testNonce()
 	challenged, err := Build(BuildInput{Nonce: nonce, CryptoMaterial: testCryptoMaterial()},
 		fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), nil))
 	require.NoError(t, err)
 
-	_, err = Parse(local, nonce)
+	_, err = Parse(internal, nonce)
 	assert.ErrorContains(t, err, "not a nonce document")
-	_, err = ParseTimestamped(local)
+	_, err = ParseTimestamped(internal)
 	assert.ErrorContains(t, err, "not a timestamped document")
-	_, err = ParseLocal(challenged, nonce)
-	assert.ErrorContains(t, err, "not local")
-	_, err = ParseLocal(timestamped, nonce)
-	assert.ErrorContains(t, err, "not local")
+	_, err = ParseInternal(challenged, nonce)
+	assert.ErrorContains(t, err, "not internal")
+	_, err = ParseInternal(timestamped, nonce)
+	assert.ErrorContains(t, err, "not internal")
 
 	// A nonce document for the very bytes that stand for the time and nonce.
-	localNonce := LocalNonce(testIssuedAt, nonce)
+	internalNonce := InternalNonce(testIssuedAt, nonce)
 	var signedAnswer [64]byte
-	answer, err := Build(BuildInput{Nonce: localNonce, CryptoMaterial: testCryptoMaterial()},
+	answer, err := Build(BuildInput{Nonce: internalNonce, CryptoMaterial: testCryptoMaterial()},
 		fakeQuote(SEVSNPReportV1Format, bytes.Repeat([]byte{0x01}, 1184), &signedAnswer))
 	require.NoError(t, err)
-	assert.NotEqual(t, signedLocal, signedAnswer, "the same bytes and sections bind other REPORT_DATA in each kind")
-	_, err = ParseLocal(answer, nonce)
-	assert.ErrorContains(t, err, "not local")
+	assert.NotEqual(t, signedInternal, signedAnswer, "the same bytes and sections bind other REPORT_DATA in each kind")
+	_, err = ParseInternal(answer, nonce)
+	assert.ErrorContains(t, err, "not internal")
 
 	// Relabeled as another kind, each still carries its own REPORT_DATA.
-	_, err = ParseLocal(withChallenge(t, answer, func(c *challenge) {
+	_, err = ParseInternal(withChallenge(t, answer, func(c *challenge) {
 		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(nonce), hex.EncodeToString(TimestampNonce(testIssuedAt)[24:]), ReportDataV3Algorithm
 	}), nonce)
 	assert.ErrorContains(t, err, "report_data does not match")
-	_, err = ParseLocal(withChallenge(t, timestamped, func(c *challenge) {
+	_, err = ParseInternal(withChallenge(t, timestamped, func(c *challenge) {
 		c.Nonce, c.ReportDataAlgorithm = hex.EncodeToString(nonce), ReportDataV3Algorithm
 	}), nonce)
 	assert.ErrorContains(t, err, "report_data does not match")
-	_, err = Parse(withChallenge(t, local, func(c *challenge) {
-		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(localNonce), "", ReportDataV1Algorithm
-	}), localNonce)
+	_, err = Parse(withChallenge(t, internal, func(c *challenge) {
+		c.Nonce, c.IssuedAt, c.ReportDataAlgorithm = hex.EncodeToString(internalNonce), "", ReportDataV1Algorithm
+	}), internalNonce)
 	assert.ErrorContains(t, err, "report_data does not match")
-	_, err = ParseTimestamped(withChallenge(t, local, func(c *challenge) {
+	_, err = ParseTimestamped(withChallenge(t, internal, func(c *challenge) {
 		c.Nonce, c.ReportDataAlgorithm = "", ReportDataV2Algorithm
 	}))
 	assert.ErrorContains(t, err, "report_data does not match")
 }
 
-func TestParseLocalRejectsAChangedChallenge(t *testing.T) {
-	docBytes, _ := buildLocal(t)
+func TestParseInternalRejectsAChangedChallenge(t *testing.T) {
+	docBytes, _ := buildInternal(t)
 	later := hex.EncodeToString(TimestampNonce(testIssuedAt.Add(time.Second))[24:])
 	other := testNonce()
 	other[0] ^= 1
@@ -117,30 +117,30 @@ func TestParseLocalRejectsAChangedChallenge(t *testing.T) {
 		"the timestamp algorithm": {func(c *challenge) { c.ReportDataAlgorithm = ReportDataV2Algorithm }, "no challenge.nonce"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := ParseLocal(withChallenge(t, docBytes, tc.edit), testNonce())
+			_, err := ParseInternal(withChallenge(t, docBytes, tc.edit), testNonce())
 			assert.ErrorContains(t, err, tc.want)
 		})
 	}
 }
 
-func TestParseLocalChecksTheExpectedNonce(t *testing.T) {
-	docBytes, _ := buildLocal(t)
+func TestParseInternalChecksTheExpectedNonce(t *testing.T) {
+	docBytes, _ := buildInternal(t)
 	other := testNonce()
 	other[0] ^= 1
-	_, err := ParseLocal(docBytes, other)
+	_, err := ParseInternal(docBytes, other)
 	assert.ErrorContains(t, err, "nonce does not match")
-	_, err = ParseLocal(docBytes, testNonce()[1:])
+	_, err = ParseInternal(docBytes, testNonce()[1:])
 	assert.ErrorIs(t, err, ErrInvalidInput)
 }
 
-func TestBuildRejectsALocalDocumentWithoutBothBindings(t *testing.T) {
+func TestBuildRejectsAnInternalDocumentWithoutBothBindings(t *testing.T) {
 	quote := fakeQuote(SEVSNPReportV1Format, []byte("report"), nil)
 	for name, in := range map[string]BuildInput{
-		"no time":             {Local: true, Nonce: testNonce()},
-		"no nonce":            {Local: true, IssuedAt: testIssuedAt},
-		"a short nonce":       {Local: true, Nonce: testNonce()[1:], IssuedAt: testIssuedAt},
-		"a time before 1970":  {Local: true, Nonce: testNonce(), IssuedAt: time.Unix(-1, 0)},
-		"a time out of range": {Local: true, Nonce: testNonce(), IssuedAt: time.Unix(maxIssuedAt+1, 0)},
+		"no time":             {Internal: true, Nonce: testNonce()},
+		"no nonce":            {Internal: true, IssuedAt: testIssuedAt},
+		"a short nonce":       {Internal: true, Nonce: testNonce()[1:], IssuedAt: testIssuedAt},
+		"a time before 1970":  {Internal: true, Nonce: testNonce(), IssuedAt: time.Unix(-1, 0)},
+		"a time out of range": {Internal: true, Nonce: testNonce(), IssuedAt: time.Unix(maxIssuedAt+1, 0)},
 	} {
 		_, err := Build(in, quote)
 		assert.ErrorIs(t, err, ErrInvalidInput, name)
