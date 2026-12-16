@@ -202,7 +202,7 @@ func TestUserCacheSecretTransportReplacesTheCallersValue(t *testing.T) {
 	_, err := captureTransport("client-level", &got, nil).RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", `{"model":"m"}`))
 	require.NoError(t, err)
 	require.NotContains(t, string(got), "client-level", "the root secret never leaves the client")
-	require.NotContains(t, string(got), testSentSecret, "another root secret gives another secret")
+	require.Contains(t, string(got), `"user_cache_secret":"XgDuBfDS57rbdc35Cm4dQ4tapfnikYuzJzrnC3HicuY"`, "another root secret gives another secret")
 }
 
 func TestUserCacheSecretTransportNonObjectBodies(t *testing.T) {

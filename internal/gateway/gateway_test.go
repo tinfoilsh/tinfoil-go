@@ -624,7 +624,9 @@ func TestPrepareRefusesRepeatedRoutedMembers(t *testing.T) {
 	for body, want := range map[string]string{
 		`{"model":"test-model","model":"other-model"}`:                                    `request body repeats the "model" member`,
 		`{"model":"test-model","user_cache_secret":"a","user_cache_secret":"b"}`:          `request body repeats the "user_cache_secret" member`,
+		`{"model":"test-model","cache_salt":"a","cache_salt":"b"}`:                        `request body repeats the "cache_salt" member`,
 		`{"model":"test-model","mod\u0065l":"other-model"}`:                               `request body repeats the "model" member`,
+		`{"cache_salt":"a","model":"x","cache_salt":"b","model":"y","messages":[]}`:       `request body repeats the "model", "cache_salt" members`,
 		`{"model":"m","user_cache_secret":"a","model":"m","user_cache_secret":"a","x":1}`: `request body repeats the "model", "user_cache_secret" members`,
 	} {
 		for _, path := range []string{"/v1/chat/completions", "/v1/embeddings"} {
