@@ -41,7 +41,7 @@ func TestInternalDocumentRoundTrip(t *testing.T) {
 func TestInternalNonceBindsTheTimeAndTheNonce(t *testing.T) {
 	var seconds [8]byte
 	binary.BigEndian.PutUint64(seconds[:], uint64(testIssuedAt.Unix()))
-	want := sha256.Sum256(append(append([]byte(ReportDataV3Algorithm), seconds[:]...), testNonce()...))
+	want := sha256.Sum256(append(append([]byte("https://tinfoil.sh/report-data/v3"), seconds[:]...), testNonce()...))
 	assert.Equal(t, want[:], InternalNonce(testIssuedAt, testNonce()))
 
 	other := testNonce()
