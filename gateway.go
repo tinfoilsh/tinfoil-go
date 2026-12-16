@@ -66,7 +66,9 @@ type GatewayOptions struct {
 	// request's replica among the hosts it lists. With nil the gateway picks.
 	// The client asks it for a replica, which comes with its attestation,
 	// when it knows none for a request, and then uses the replicas that the
-	// gateway names.
+	// gateway names. That request lists the replicas of the model that the
+	// client has already verified, so that the gateway can name one of them
+	// without its attestation.
 	Catalog func() Catalog
 }
 

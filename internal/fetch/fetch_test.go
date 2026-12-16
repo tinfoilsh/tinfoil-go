@@ -357,7 +357,7 @@ func TestFetchWithRequestHeaderKeepsAnErrorAnswer(t *testing.T) {
 	t.Cleanup(srv.Close)
 
 	var status *StatusError
-	_, _, err := GetWithRequestHeader(t.Context(), srv.URL+"/unavailable", nil, limit, "answer")
+	_, _, _, err := GetWithRequestHeader(t.Context(), srv.URL+"/unavailable", nil, limit, "answer")
 	testutil.RequireCategory(t, err, errs.ErrNetwork)
 	require.ErrorAs(t, err, &status)
 	require.Equal(t, []string{"503", "7", "try again"}, []string{strconv.Itoa(status.Code), status.Header.Get("Retry-After"), string(status.Body)})
@@ -368,12 +368,12 @@ func TestFetchWithRequestHeaderKeepsAnErrorAnswer(t *testing.T) {
 	require.Nil(t, status.Header, "a fetch without request headers reads no error answer")
 	require.Nil(t, status.Body)
 
-	_, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/unchanged", nil, limit, "answer")
+	_, _, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/unchanged", nil, limit, "answer")
 	require.ErrorAs(t, err, &status)
 	require.Equal(t, http.StatusNotModified, status.Code)
 	require.Nil(t, status.Header, "a status that is neither a client nor a server error has no answer to keep")
 
-	_, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/oversized", nil, limit, "answer")
+	_, _, _, err = GetWithRequestHeader(t.Context(), srv.URL+"/oversized", nil, limit, "answer")
 	testutil.RequireCategory(t, err, errs.ErrNetwork)
 	require.ErrorContains(t, err, "answer exceeds 16 bytes")
 	require.False(t, errors.As(err, new(*StatusError)), "an oversized error answer is not kept")
