@@ -237,20 +237,12 @@ func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationT
 	}, pin, verificationTime)
 }
 
-// VerifyV3Internal is VerifyV3 for an internal document, which binds the
+// VerifyV3InternalAt is VerifyV3At for an internal document, which binds the
 // attester's time as well as the caller's nonce. The document is rejected
 // unless that time lies within TimestampedMaxAge before and
-// TimestampedMaxAhead after the current time.
-func (v *Verifier) VerifyV3Internal(docBytes, nonce []byte, pin Pin) (*VerificationReport, error) {
-	// The only clock read.
-	return v.VerifyV3InternalAt(docBytes, nonce, pin, time.Now())
-}
-
-// VerifyV3InternalAt is VerifyV3Internal for an archived document.
-// verificationTime replaces the current time as in VerifyV3At, and the
-// document's time must lie within TimestampedMaxAge before and
-// TimestampedMaxAhead after it. To check a document at the time it binds,
-// pass that time, which document.ParseInternal reads from the document.
+// TimestampedMaxAhead after verificationTime. To check a document at the
+// time it binds, pass that time, which document.ParseInternal reads from the
+// document.
 func (v *Verifier) VerifyV3InternalAt(docBytes, nonce []byte, pin Pin, verificationTime time.Time) (*VerificationReport, error) {
 	return v.appraise(func() (*document.Document, error) {
 		doc, err := document.ParseInternal(docBytes, nonce)

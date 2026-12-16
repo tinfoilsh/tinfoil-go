@@ -55,11 +55,6 @@ func TestVerifyV3InternalBoundsTheDocumentsTime(t *testing.T) {
 	_, err = v.VerifyV3InternalAt(raw, nonce, pin, time.Time{})
 	require.ErrorAs(t, err, &usage, "a zero verification time is the caller's mistake")
 
-	fresh, err := document.Build(document.BuildInput{Internal: true, Nonce: nonce, IssuedAt: time.Now(), CollateralFormat: collateral.FormatV3}, quote)
-	require.NoError(t, err)
-	_, err = v.VerifyV3Internal(fresh, nonce, pin)
-	requireRejectedAt(t, err, LayerQuote, "a document issued now is read against the current time")
-
 	_, err = v.VerifyV3At(raw, nonce, pin, issuedAt)
 	requireRejectedAt(t, err, LayerEnvelope, "an internal document is not a nonce document")
 	_, err = v.verifyV3TimestampedAt(raw, pin, issuedAt)
