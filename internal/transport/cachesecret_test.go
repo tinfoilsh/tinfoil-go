@@ -21,6 +21,14 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
+// The root secret of these tests, and the secret and the salt that a body
+// carries for it: the client specification's vector.
+const (
+	testRootSecret = "test-secret"
+	testSentSecret = "KqdnLRGE_WzkenhJak71wArWVJYxTL01IFGkqxcX3Q4"
+	testSentSalt   = "F2pNViQ1aUPagy4IE_5pVQqz2FJKADsdYuTEsV0tFes"
+)
+
 func captureTransport(secret string, gotBody *[]byte, gotReq **http.Request) *userCacheSecretTransport {
 	return &userCacheSecretTransport{
 		secret: secret,
@@ -60,7 +68,7 @@ func TestUserCacheSecretTransportInjects(t *testing.T) {
 		t.Run(path, func(t *testing.T) {
 			var got []byte
 			var sent *http.Request
-			transport := captureTransport("s1", &got, &sent)
+			transport := captureTransport(testRootSecret, &got, &sent)
 
 			req := postJSONRequest(t, "https://enclave.example.com"+path, `{"model":"m"}`)
 			resp, err := transport.RoundTrip(req)
@@ -69,7 +77,7 @@ func TestUserCacheSecretTransportInjects(t *testing.T) {
 
 			var body map[string]any
 			require.NoError(t, json.Unmarshal(got, &body))
-			require.Equal(t, "s1", body[cachesecret.Field])
+			require.Equal(t, testSentSecret, body[cachesecret.Field])
 
 			// Length metadata and the replayable body must describe the
 			// injected bytes: retries below this layer (EHBP key rotation)
@@ -132,7 +140,7 @@ func TestUserCacheSecretTransportSkipsIneligibleRequests(t *testing.T) {
 func TestUserCacheSecretTransportInjectsIntoStreamingBody(t *testing.T) {
 	var got []byte
 	var sent *http.Request
-	transport := captureTransport("s1", &got, &sent)
+	transport := captureTransport(testRootSecret, &got, &sent)
 	req, err := http.NewRequest(
 		http.MethodPost,
 		"https://enclave.example.com/v1/chat/completions",
@@ -143,7 +151,7 @@ func TestUserCacheSecretTransportInjectsIntoStreamingBody(t *testing.T) {
 
 	_, err = transport.RoundTrip(req)
 	require.NoError(t, err)
-	require.Equal(t, `{"model":"m","user_cache_secret":"s1"}`, string(got))
+	require.Equal(t, `{"cache_salt":"`+testSentSalt+`","model":"m","user_cache_secret":"`+testSentSecret+`"}`, string(got))
 	require.Equal(t, int64(len(got)), sent.ContentLength)
 	require.NotNil(t, sent.GetBody)
 	replay, err := sent.GetBody()
@@ -153,42 +161,32 @@ func TestUserCacheSecretTransportInjectsIntoStreamingBody(t *testing.T) {
 	require.Equal(t, got, replayed)
 }
 
-func TestUserCacheSecretTransportNeverClobbersNonEmptyOrNonStringValues(t *testing.T) {
-	cases := []struct {
-		name string
-		raw  string
-	}{
-		{"explicit per-request secret", `{"model":"m","user_cache_secret":"end-user-7"}`},
-		{"non-string per-request value", `{"model":"m","user_cache_secret":null}`},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			var got []byte
-			transport := captureTransport("client-level", &got, nil)
-			_, err := transport.RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", tc.raw))
-			require.NoError(t, err)
-			require.Equal(t, tc.raw, string(got), "a body that already carries the field must pass through byte-identical")
-		})
-	}
-}
-
-func TestUserCacheSecretTransportReplacesEmptyPerRequestSecret(t *testing.T) {
-	for _, raw := range []string{
-		`{"model":"m","seed":9007199254740993,"user_cache_secret":""}`,
-		`{"model":"m","user_cache_secre\u0074":""}`,
+// The body carries the secret derived from its own non-empty string, and
+// otherwise from the client-level secret, in place of whatever the caller
+// wrote. The root secret itself is never sent.
+func TestUserCacheSecretTransportReplacesTheCallersValue(t *testing.T) {
+	for name, tc := range map[string]struct{ client, raw string }{
+		"a per-request secret":         {"client-level", `{"model":"m","user_cache_secret":"test-secret"}`},
+		"a caller's salt":              {testRootSecret, `{"model":"m","cache_salt":"the caller's"}`},
+		"an empty string":              {testRootSecret, `{"model":"m","seed":9007199254740993,"user_cache_secret":""}`},
+		"an escaped name":              {testRootSecret, `{"model":"m","user_cache_secre\u0074":""}`},
+		"a value that is not a string": {testRootSecret, `{"model":"m","user_cache_secret":null}`},
+		"a repeated member":            {testRootSecret, `{"user_cache_secret":"","user_cache_secret":""}`},
 	} {
-		t.Run(raw, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			var got []byte
 			var sent *http.Request
-			transport := captureTransport("client-level", &got, &sent)
-			_, err := transport.RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", raw))
+			transport := captureTransport(tc.client, &got, &sent)
+			_, err := transport.RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", tc.raw))
 			require.NoError(t, err)
 
 			var body map[string]any
 			decoder := json.NewDecoder(bytes.NewReader(got))
 			decoder.UseNumber()
 			require.NoError(t, decoder.Decode(&body))
-			require.Equal(t, "client-level", body[cachesecret.Field])
+			require.Equal(t, testSentSecret, body[cachesecret.Field])
+			require.Equal(t, testSentSalt, body[cachesecret.SaltField])
+			require.Equal(t, 1, strings.Count(string(got), cachesecret.Field), "one member carries it")
 			if seed, ok := body["seed"]; ok {
 				require.Equal(t, json.Number("9007199254740993"), seed)
 			}
@@ -199,15 +197,12 @@ func TestUserCacheSecretTransportReplacesEmptyPerRequestSecret(t *testing.T) {
 			require.Equal(t, got, replayed)
 		})
 	}
-}
 
-func TestUserCacheSecretTransportLeavesDuplicateFieldsUntouched(t *testing.T) {
-	const raw = `{"user_cache_secret":"","user_cache_secret":""}`
 	var got []byte
-	transport := captureTransport("client-level", &got, nil)
-	_, err := transport.RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", raw))
+	_, err := captureTransport("client-level", &got, nil).RoundTrip(postJSONRequest(t, "https://enclave.example.com/v1/chat/completions", `{"model":"m"}`))
 	require.NoError(t, err)
-	require.Equal(t, raw, string(got))
+	require.NotContains(t, string(got), "client-level", "the root secret never leaves the client")
+	require.Contains(t, string(got), `"user_cache_secret":"XgDuBfDS57rbdc35Cm4dQ4tapfnikYuzJzrnC3HicuY"`, "another root secret gives another secret")
 }
 
 func TestUserCacheSecretTransportNonObjectBodies(t *testing.T) {
@@ -236,7 +231,7 @@ func TestUserCacheSecretTransportNonObjectBodies(t *testing.T) {
 func TestUserCacheSecretTransportInvalidUTF8(t *testing.T) {
 	raw := []byte{'{', '"', 'x', '"', ':', '"', 0xff, '"', '}'}
 	var got []byte
-	transport := captureTransport("s1", &got, nil)
+	transport := captureTransport(testRootSecret, &got, nil)
 	req, err := http.NewRequest(
 		http.MethodPost,
 		"https://enclave.example.com/v1/chat/completions",
@@ -245,21 +240,21 @@ func TestUserCacheSecretTransportInvalidUTF8(t *testing.T) {
 	require.NoError(t, err)
 	_, err = transport.RoundTrip(req)
 	require.NoError(t, err)
-	require.Equal(t, raw, got, "invalid UTF-8 JSON must be forwarded byte-for-byte")
+	require.Equal(t, `{"cache_salt":"`+testSentSalt+`","user_cache_secret":"`+testSentSecret+`","x":"`+"\xff"+`"}`, string(got), "a byte that is not valid UTF-8 is sent as it is")
 }
 
 func TestUserCacheSecretTransportAllowsTrailingWhitespace(t *testing.T) {
 	// Trailing whitespace is not trailing data: strict JSON parsers accept
 	// it, so the injection must too — clients routinely end bodies with \n.
 	var got []byte
-	transport := captureTransport("s1", &got, nil)
+	transport := captureTransport(testRootSecret, &got, nil)
 	_, err := transport.RoundTrip(postJSONRequest(t,
 		"https://enclave.example.com/v1/chat/completions", "{\"model\":\"m\"}\n\t "))
 	require.NoError(t, err)
 
 	var body map[string]any
 	require.NoError(t, json.Unmarshal(got, &body))
-	require.Equal(t, "s1", body[cachesecret.Field])
+	require.Equal(t, testSentSecret, body[cachesecret.Field])
 }
 
 func TestUserCacheSecretTransportPreservesNumberPrecision(t *testing.T) {
@@ -273,9 +268,9 @@ func TestUserCacheSecretTransportPreservesNumberPrecision(t *testing.T) {
 }
 
 // TestUserCacheSecretThroughOpenAIClient drives the real OpenAI client through
-// the injection transport to a local server, pinning that the secret rides
-// requests exactly as the SDK builds them — and that a per-request field set
-// via request options wins over the client-level secret.
+// the transport to a local server, pinning that the secret rides requests
+// exactly as the SDK builds them, and that a per-request field set via
+// request options is the root secret in the client-level secret's place.
 func TestUserCacheSecretThroughOpenAIClient(t *testing.T) {
 	var received map[string]any
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +282,7 @@ func TestUserCacheSecretThroughOpenAIClient(t *testing.T) {
 	defer server.Close()
 
 	httpClient := &http.Client{Transport: &userCacheSecretTransport{
-		secret:    "client-level",
+		secret:    testRootSecret,
 		transport: http.DefaultTransport,
 	}}
 	oai := openai.NewClient(
@@ -303,19 +298,19 @@ func TestUserCacheSecretThroughOpenAIClient(t *testing.T) {
 
 	_, err := oai.Chat.Completions.New(context.Background(), params)
 	require.NoError(t, err)
-	require.Equal(t, "client-level", received[cachesecret.Field])
+	require.Equal(t, testSentSecret, received[cachesecret.Field])
 
 	_, err = oai.Chat.Completions.New(context.Background(), params,
 		option.WithJSONSet(cachesecret.Field, "end-user-7"))
 	require.NoError(t, err)
-	require.Equal(t, "end-user-7", received[cachesecret.Field],
-		"a per-request field must win over the client-level secret")
+	require.Equal(t, "T1aAirm078YkkydDp_LNSi72nr8drxC5LmwN4TIl_YE", received[cachesecret.Field],
+		"a per-request field must be the root secret that the body's secret is derived from")
 
 	_, err = oai.Chat.Completions.New(context.Background(), params,
 		option.WithJSONSet(cachesecret.Field, ""))
 	require.NoError(t, err)
-	require.Equal(t, "client-level", received[cachesecret.Field],
-		"an empty per-request field must be replaced with the client-level secret")
+	require.Equal(t, testSentSecret, received[cachesecret.Field],
+		"an empty per-request field must leave the client-level secret as the root")
 }
 
 func TestCacheSecretBodyCanReplay(t *testing.T) {
@@ -334,7 +329,7 @@ func TestCacheSecretBodyCanReplay(t *testing.T) {
 		require.NoError(t, err)
 		read(replay)
 		return newResponse(http.StatusOK, "ok"), nil
-	}), "cache-secret")
+	}), testRootSecret)
 	req, err := http.NewRequest(http.MethodPost, "https://enclave.example/v1/chat/completions", io.NopCloser(strings.NewReader(`{"model":"gpt-oss-120b"}`)))
 	require.NoError(t, err)
 	require.Nil(t, req.GetBody)
@@ -345,7 +340,7 @@ func TestCacheSecretBodyCanReplay(t *testing.T) {
 	require.Equal(t, bodies[0], bodies[1])
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal([]byte(bodies[1]), &fields))
-	require.Equal(t, "cache-secret", fields[cachesecret.Field])
+	require.Equal(t, testSentSecret, fields[cachesecret.Field])
 }
 
 func TestCacheSecretClosesIdleConnections(t *testing.T) {

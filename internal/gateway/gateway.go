@@ -9,7 +9,6 @@ import (
 	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -43,10 +42,7 @@ const (
 	maxRerouted          = 1024
 	maxMultipartBodySize = 64 << 20
 
-	// Derived client-side: no router sits between a gateway client and the engine.
-	cacheSaltField = "cache_salt"
-	// Derive the salt and the cache-prefix key from the secret and API key.
-	cacheSaltDomainTag  = "tinfoil/client-cache-salt/v2"
+	// Derive the cache-prefix key from the secret and API key.
 	cacheRouteDomainTag = "tinfoil/client-cache-route/v3"
 )
 
@@ -805,7 +801,7 @@ func refuseRepeatedMembers(body []byte) error {
 		return nil
 	}
 	var repeated []string
-	for _, name := range []string{"model", cachesecret.Field, cacheSaltField} {
+	for _, name := range []string{"model", cachesecret.Field, cachesecret.SaltField} {
 		if count(keys, name) > 1 {
 			repeated = append(repeated, strconv.Quote(name))
 		}
@@ -865,21 +861,17 @@ func prepareMultipart(req *http.Request, boundary string) error {
 	return nil
 }
 
-// The engine only needs the salt; the secret itself never leaves the client.
+// scopeCache sets the cache secret and salt that the body carries, and the
+// cache prefix of the request, from the root secret, which never leaves the
+// client.
 func (t *Transport) scopeCache(h http.Header, path string, fields map[string]json.RawMessage, body []byte) ([]byte, error) {
-	var secret string
-	json.Unmarshal(fields[cachesecret.Field], &secret)
-	if secret = cmp.Or(secret, t.secret); secret == "" {
-		return body, nil
-	}
-	apiKey := []byte(bearerCredential(h.Get("Authorization")))
-	salt, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheSaltDomainTag, sha256.Size)
-	if err != nil {
-		// Only a secret that FIPS 140-only mode refuses as too short can fail.
-		return nil, errs.Configuration(fmt.Errorf("deriving the cache salt: %w", err))
+	secret, err := cachesecret.Scope(fields, t.secret)
+	if secret == "" || err != nil {
+		return body, err
 	}
 	h.Del(cachePrefixHeader)
 	if input := prefixInput(path, fields); input != nil {
+		apiKey := []byte(bearerCredential(h.Get("Authorization")))
 		key, err := hkdf.Key(sha256.New, []byte(secret), apiKey, cacheRouteDomainTag, sha256.Size)
 		if err != nil {
 			return nil, errs.Configuration(fmt.Errorf("deriving the cache prefix key: %w", err))
@@ -888,8 +880,6 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 		mac.Write(input)
 		h.Set(cachePrefixHeader, hex.EncodeToString(mac.Sum(nil)))
 	}
-	delete(fields, cachesecret.Field)
-	fields[cacheSaltField], _ = json.Marshal(base64.RawURLEncoding.EncodeToString(salt))
 	return json.Marshal(fields)
 }
 

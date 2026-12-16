@@ -230,12 +230,14 @@ func TestSealUploadReplay(t *testing.T) {
 	}
 }
 
-// The cache salt and prefix of SPEC §14.7.4's vector: secret test-secret,
-// Authorization: Bearer test-api-key, and specCacheBody, whose
+// The cache secret and the cache salt that a body carries for the root secret
+// test-secret, and the cache prefix of SPEC §14.7.4's vector: secret
+// test-secret, Authorization: Bearer test-api-key, and specCacheBody, whose
 // prompt_cache_key lets a prompt under the floor carry its prefix.
 const (
 	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","messages":[{"role":"user","content":"hello"}]}`
-	specCacheSalt   = "DpKycpNLBpMrAyjpNCVBx66rSpZVwsZJPz5Ty66bBy8"
+	specCacheSecret = "KqdnLRGE_WzkenhJak71wArWVJYxTL01IFGkqxcX3Q4"
+	specCacheSalt   = "F2pNViQ1aUPagy4IE_5pVQqz2FJKADsdYuTEsV0tFes"
 	specCachePrefix = "bb740d0959bbedefd64313c549e35475238b35a15920b0e05745a5e7a1895ec0"
 )
 
@@ -260,7 +262,7 @@ func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 				}), nil
 			})
 			seal.secret = "test-secret"
-			// A gateway mounted under a path: the cache salt is still derived,
+			// A gateway mounted under a path: the cache scope is still set,
 			// and the re-sealed request goes to the same URL.
 			const target = "https://gateway.example/mount/v1/chat/completions"
 			req, err := http.NewRequest(http.MethodPost, target, strings.NewReader(specCacheBody))
@@ -275,8 +277,8 @@ func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 			require.Equal(t, []string{target, target}, urls, "a seal redirect retries the same URL")
 			var fields map[string]json.RawMessage
 			require.NoError(t, json.Unmarshal([]byte(bodies[0]), &fields))
-			require.NotContains(t, fields, cachesecret.Field)
-			require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cacheSaltField]))
+			require.JSONEq(t, `"`+specCacheSecret+`"`, string(fields[cachesecret.Field]))
+			require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cachesecret.SaltField]))
 			require.Equal(t, specCachePrefix, prefixes[0])
 			require.Equal(t, prefixes[0], prefixes[1])
 			require.Empty(t, req.Header.Get(modelHeader))
@@ -316,7 +318,7 @@ func TestSealFallsOverToAReplicaThatVerifies(t *testing.T) {
 }
 
 // sealCacheScope sends body through a gateway transport whose client-level
-// secret is clientSecret, and returns the cache_salt and cache prefix the
+// secret is clientSecret, and returns the cache secret and cache prefix the
 // replica received.
 func sealCacheScope(t *testing.T, clientSecret, authorization, body string) (json.RawMessage, string) {
 	t.Helper()
@@ -331,7 +333,10 @@ func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body stri
 	seal := sealTestTransport(func(string) (http.RoundTripper, error) {
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
-			require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
+			sent, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.NotContains(t, string(sent), `"`+clientSecret+`"`, "the root secret never leaves the client")
+			require.NoError(t, json.Unmarshal(sent, &fields))
 			prefix = req.Header.Get(cachePrefixHeader)
 			return newResponse(http.StatusNoContent, ""), nil
 		}), nil
@@ -346,41 +351,72 @@ func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body stri
 	resp, err := seal.RoundTrip(req)
 	require.NoError(t, err)
 	resp.Body.Close()
-	require.NotContains(t, fields, cachesecret.Field, "the secret never leaves the client")
-	return fields[cacheSaltField], prefix
+	return fields[cachesecret.Field], prefix
 }
 
-func TestSealPerRequestCacheSecretOverridesClientSecret(t *testing.T) {
-	gotSalt, gotPrefix := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model","user_cache_secret":"end-user"}`)
-	wantSalt, wantPrefix := sealCacheScope(t, "end-user", "Bearer test-api-key", `{"model":"test-model"}`)
-	require.Equal(t, wantSalt, gotSalt)
+// The body carries a secret derived from the root secret, which is the
+// body's own non-empty string or else the client's, and never the root
+// secret. A member that is no such string is replaced like a missing one.
+func TestSealSetsTheDerivedCacheSecret(t *testing.T) {
+	want := `"` + specCacheSecret + `"`
+	for name, body := range map[string]string{
+		"the client's secret":                    `{"model":"test-model"}`,
+		"an empty member":                        `{"model":"test-model","user_cache_secret":""}`,
+		"a member that is not a string":          `{"model":"test-model","user_cache_secret":null}`,
+		"the client's secret, as the body's own": `{"model":"test-model","user_cache_secret":"test-secret"}`,
+	} {
+		got, _ := sealCacheScope(t, "test-secret", "Bearer test-api-key", body)
+		require.Equal(t, want, string(got), name)
+	}
+
+	gotSecret, gotPrefix := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model","user_cache_secret":"test-secret"}`)
+	require.Equal(t, want, string(gotSecret), "the body's own secret is the root secret")
+	_, wantPrefix := sealCacheScope(t, "test-secret", "Bearer test-api-key", `{"model":"test-model"}`)
 	require.Equal(t, wantPrefix, gotPrefix)
-	clientSalt, _ := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model"}`)
-	require.NotEqual(t, clientSalt, gotSalt)
+	clientSecret, _ := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model"}`)
+	require.NotEqual(t, clientSecret, gotSecret)
 }
 
-func TestSealCacheScopeUsesTheBearerCredential(t *testing.T) {
+// The cache secret and the cache salt depend on the root secret alone, not on
+// the credential, and the salt replaces a caller's. The cache prefix is keyed
+// on the Bearer credential.
+func TestSealCacheSecretAndSaltUseNoCredential(t *testing.T) {
+	for _, authorization := range []string{"Bearer test-api-key", "Bearer other-api-key", "Basic test-api-key", ""} {
+		var fields map[string]json.RawMessage
+		seal := sealTestTransport(func(string) (http.RoundTripper, error) {
+			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
+				defer req.Body.Close()
+				require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
+				return newResponse(http.StatusNoContent, ""), nil
+			}), nil
+		})
+		seal.secret = "test-secret"
+		req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(`{"model":"test-model","cache_salt":"the caller's"}`))
+		require.NoError(t, err)
+		req.Header.Set("Content-Type", "application/json")
+		if authorization != "" {
+			req.Header.Set("Authorization", authorization)
+		}
+		resp, err := seal.RoundTrip(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+		require.JSONEq(t, `"`+specCacheSecret+`"`, string(fields[cachesecret.Field]), "%q", authorization)
+		require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cachesecret.SaltField]), "%q", authorization)
+	}
+
 	for _, authorization := range []string{"Bearer test-api-key", "bearer test-api-key", " BEARER  test-api-key "} {
-		salt, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
-		require.JSONEq(t, `"`+specCacheSalt+`"`, string(salt), "%q", authorization)
+		_, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
 		require.Equal(t, specCachePrefix, prefix, "%q", authorization)
 	}
-
-	noKeySalt, noKeyPrefix := sealCacheScope(t, "test-secret", "", specCacheBody)
+	_, noKeyPrefix := sealCacheScope(t, "test-secret", "", specCacheBody)
 	for _, authorization := range []string{"Basic test-api-key", "Bearertest-api-key", "Bearer"} {
-		salt, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
-		require.Equal(t, noKeySalt, salt, "%q carries no Bearer credential", authorization)
+		_, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
 		require.Equal(t, noKeyPrefix, prefix, "%q carries no Bearer credential", authorization)
 	}
-
-	otherSalt, otherPrefix := sealCacheScope(t, "test-secret", "Bearer other-api-key", specCacheBody)
-	for _, salt := range []json.RawMessage{noKeySalt, otherSalt} {
-		require.NotEqual(t, `"`+specCacheSalt+`"`, string(salt), "each API key scopes its own cache")
-	}
+	_, otherPrefix := sealCacheScope(t, "test-secret", "Bearer other-api-key", specCacheBody)
 	for _, prefix := range []string{noKeyPrefix, otherPrefix} {
 		require.NotEqual(t, specCachePrefix, prefix, "each API key routes on its own prefix")
 	}
-	require.NotEqual(t, noKeySalt, otherSalt, "each API key scopes its own cache")
 	require.NotEqual(t, noKeyPrefix, otherPrefix, "each API key routes on its own prefix")
 }
 
@@ -636,8 +672,8 @@ func (zeros) Read(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// In FIPS 140-only mode, a cache secret that is too short to derive the cache
-// salt from is the caller's mistake. The test runs itself again in that mode.
+// In FIPS 140-only mode, a cache secret that is too short to derive from is
+// the caller's mistake. The test runs itself again in that mode.
 func TestCacheScopeRefusesAShortSecretInFIPSOnlyMode(t *testing.T) {
 	if os.Getenv("TINFOIL_TEST_FIPS_ONLY") == "" {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestCacheScopeRefusesAShortSecretInFIPSOnlyMode$")

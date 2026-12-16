@@ -593,7 +593,7 @@ func TestEnclaveChainStacksEveryLayer(t *testing.T) {
 		}
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
 	})
-	rt, err := enclaveChain(conn, "enclave.example", "https://proxy.example/v1/", "cache-secret")
+	rt, err := enclaveChain(conn, "enclave.example", "https://proxy.example/v1/", cacheTestRoot)
 	require.NoError(t, err)
 
 	// A body that can't be read twice: only the cache-secret layer, above the
@@ -607,7 +607,7 @@ func TestEnclaveChainStacksEveryLayer(t *testing.T) {
 	require.Len(t, attempts, 2, "a key rejection is replayed once")
 	for i, attempt := range attempts {
 		require.Equal(t, "https://enclave.example", attempt.Header.Get("X-Tinfoil-Enclave-Url"), "every attempt names the enclave to the proxy")
-		require.Equal(t, "cache-secret", bodies[i]["user_cache_secret"], "every attempt carries the cache secret")
+		require.Equal(t, cacheTestSent, bodies[i]["user_cache_secret"], "every attempt carries the cache secret")
 	}
 
 	req, err = http.NewRequest(http.MethodGet, "https://elsewhere.example/v1/models", nil)
