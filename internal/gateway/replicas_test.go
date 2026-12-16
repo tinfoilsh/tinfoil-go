@@ -17,9 +17,9 @@ type closeRecorder struct {
 
 func (c closeRecorder) CloseIdleConnections() { c.closed() }
 
-func TestTheReplicaUsedLeastRecentlyIsGivenUpForEveryCaller(t *testing.T) {
-	// The gateway names r0 to one caller, r1 to two, and each later replica
-	// to a caller of its own, until the client keeps maxReplicas.
+func TestTheReplicaUsedLeastRecentlyIsGivenUp(t *testing.T) {
+	// The gateway names r0 for one request, r1 for two, and each later
+	// replica for a request of its own, until the client keeps maxReplicas.
 	labels := []string{"r0", "r1", "r1"}
 	for i := 2; i < maxReplicas; i++ {
 		labels = append(labels, "r"+strconv.Itoa(i))
@@ -32,18 +32,15 @@ func TestTheReplicaUsedLeastRecentlyIsGivenUpForEveryCaller(t *testing.T) {
 		rt.transport = closeRecorder{rt.transport, func() { closed = append(closed, r.host) }}
 		return rt, err
 	}
-	credential := func(i int) string { return "Bearer " + strconv.Itoa(i) }
-	known := func(i int) []replica { return g.routes.of(caller{sealTestModel, credential(i)}) }
+	hints := func(i int) string { return "conversation " + strconv.Itoa(i) }
 	for i, label := range labels {
-		require.Equal(t, label, g.request(t, credential(i), ""))
+		require.Equal(t, label, g.request(t, "", hints(i)))
 	}
 	require.Len(t, g.Replicas(), maxReplicas)
-	require.Equal(t, "r0", g.request(t, credential(0), ""), "r0 is used again, which leaves r1 as the replica used least recently")
-	g.remember("moved to r0", "r0")
-	g.remember("moved to r1", "r1")
+	require.Equal(t, "r0", g.request(t, "", hints(0)), "r0 is used again, which leaves r1 as the replica used least recently")
 	require.Empty(t, closed)
 
-	require.Equal(t, "one-more", g.request(t, credential(len(labels)), ""))
+	require.Equal(t, "one-more", g.request(t, "", hints(len(labels))))
 	var kept []string
 	for _, entry := range g.Replicas() {
 		kept = append(kept, entry.Host)
@@ -51,18 +48,12 @@ func TestTheReplicaUsedLeastRecentlyIsGivenUpForEveryCaller(t *testing.T) {
 	require.Len(t, kept, maxReplicas, "a new replica takes the place of another")
 	require.NotContains(t, kept, "r1", "the replica used least recently is given up")
 	require.Contains(t, kept, "r0")
-	require.Empty(t, known(1), "for every caller")
-	require.Empty(t, known(2), "for every caller")
-	require.Len(t, known(0), 1)
-	require.Empty(t, g.reroutedHost("moved to r1"), "no prefix stays on a replica that was given up")
-	require.Equal(t, "r0", g.reroutedHost("moved to r0"))
 	require.Equal(t, []string{"r1"}, closed, "its idle connections are closed")
 
-	g.mu.Lock()
-	g.answers = []string{"r1"}
-	g.mu.Unlock()
-	require.Equal(t, "r1", g.request(t, credential(1), ""))
+	picks := len(g.picks)
+	require.Equal(t, "r1", g.request(t, "", hints(1)))
 	require.Equal(t, 2, g.verifications["r1"], "a replica that was given up is verified again")
+	require.Len(t, g.picks, picks, "for a request that the client remembers it for, without a new pick")
 	require.Len(t, g.Replicas(), maxReplicas)
 }
 

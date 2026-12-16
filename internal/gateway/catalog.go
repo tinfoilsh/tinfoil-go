@@ -14,6 +14,7 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
+	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
 	"github.com/tinfoilsh/tinfoil-go/verify"
 )
 
@@ -52,6 +53,7 @@ func FetchCatalog(ctx context.Context, gatewayURL string) (Catalog, error) {
 	if err != nil {
 		return nil, errs.Configuration(err)
 	}
+	sdkinfo.SetHeader(req.Header)
 	resp, err := (&http.Client{Timeout: catalogFetchTimeout, CheckRedirect: fetch.RefuseInsecureRedirects}).Do(req)
 	if err != nil {
 		return nil, errs.Interrupted(ctx, err)

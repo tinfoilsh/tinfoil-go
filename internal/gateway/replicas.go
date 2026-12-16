@@ -5,69 +5,88 @@ import (
 	"sync"
 )
 
-// maxReplicas is how many replicas a Transport keeps, each with its
-// transport, its verification and its connections, whichever callers it
-// serves.
-const maxReplicas = 256
+const (
+	// maxReplicas is how many replicas a Transport keeps, each with its
+	// transport, its verification and its connections.
+	maxReplicas = 256
+	// maxRemembered is how many requests a Transport remembers the replica
+	// of, each by its model and its cache hints.
+	maxRemembered = 1024
+)
 
-// keptReplica is a replica in a replicaTable, with its transport.
-type keptReplica struct {
-	replica   replica
-	transport *verifiedReplicaTransport
-}
-
-// replicaTable holds the transports of at most maxReplicas replicas. Its zero
-// value is an empty table.
-type replicaTable struct {
+// table holds values by key up to a bound, past which it drops the entry
+// used least recently. Its zero value is an empty table.
+type table[K comparable, V any] struct {
 	mu    sync.Mutex
-	index map[replica]*list.Element
-	// used lists the table's keptReplica values, the most recently used
-	// first.
+	index map[K]*list.Element
+	// used lists the table's entries, the most recently used first.
 	used list.List
 }
 
-// load returns the transport that the table holds for r, which counts as a
-// use of r.
-func (rs *replicaTable) load(r replica) (*verifiedReplicaTransport, bool) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	e, ok := rs.index[r]
+// entry is a key of a table with its value.
+type entry[K comparable, V any] struct {
+	key   K
+	value V
+}
+
+// load returns the value that the table holds for key, which counts as a use
+// of key.
+func (t *table[K, V]) load(key K) (value V, ok bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.index[key]
 	if !ok {
-		return nil, false
+		return value, false
 	}
-	rs.used.MoveToFront(e)
-	return e.Value.(keptReplica).transport, true
+	t.used.MoveToFront(e)
+	return e.Value.(entry[K, V]).value, true
 }
 
-// loadOrStore returns the transport that the table holds for r, which is rt
-// when it held none, and counts as a use of r. A table that then holds more
-// than maxReplicas replicas drops the one used least recently, and returns it.
-func (rs *replicaTable) loadOrStore(r replica, rt *verifiedReplicaTransport) (*verifiedReplicaTransport, *keptReplica) {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	if e, ok := rs.index[r]; ok {
-		rs.used.MoveToFront(e)
-		return e.Value.(keptReplica).transport, nil
+// put holds value for key and returns it, or with keep the value that the
+// table already holds for key, and counts as a use of key. A table that then
+// holds more than bound entries drops the one used least recently, and
+// returns it.
+func (t *table[K, V]) put(key K, value V, bound int, keep bool) (V, *entry[K, V]) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.index[key]; ok {
+		t.used.MoveToFront(e)
+		if keep {
+			return e.Value.(entry[K, V]).value, nil
+		}
+		e.Value = entry[K, V]{key, value}
+		return value, nil
 	}
-	if rs.index == nil {
-		rs.index = map[replica]*list.Element{}
+	if t.index == nil {
+		t.index = map[K]*list.Element{}
 	}
-	rs.index[r] = rs.used.PushFront(keptReplica{replica: r, transport: rt})
-	if len(rs.index) <= maxReplicas {
-		return rt, nil
+	t.index[key] = t.used.PushFront(entry[K, V]{key, value})
+	if len(t.index) <= bound {
+		return value, nil
 	}
-	last := rs.used.Remove(rs.used.Back()).(keptReplica)
-	delete(rs.index, last.replica)
-	return rt, &last
+	last := t.used.Remove(t.used.Back()).(entry[K, V])
+	delete(t.index, last.key)
+	return value, &last
 }
 
-// all returns the replicas that the table holds.
-func (rs *replicaTable) all() []keptReplica {
-	rs.mu.Lock()
-	defer rs.mu.Unlock()
-	kept := make([]keptReplica, 0, len(rs.index))
-	for e := rs.used.Front(); e != nil; e = e.Next() {
-		kept = append(kept, e.Value.(keptReplica))
+// drop removes key from the table.
+func (t *table[K, V]) drop(key K) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if e, ok := t.index[key]; ok {
+		t.used.Remove(e)
+		delete(t.index, key)
 	}
-	return kept
+}
+
+// all returns the entries that the table holds, the most recently used
+// first.
+func (t *table[K, V]) all() []entry[K, V] {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	entries := make([]entry[K, V], 0, len(t.index))
+	for e := t.used.Front(); e != nil; e = e.Next() {
+		entries = append(entries, e.Value.(entry[K, V]))
+	}
+	return entries
 }

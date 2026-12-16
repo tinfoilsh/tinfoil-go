@@ -104,8 +104,7 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	for name, values := range request {
 		req.Header[name] = values
 	}
-	req.Header.Set(sdkNameHeader, sdkinfo.Name)
-	req.Header.Set(sdkVersionHeader, sdkinfo.Version())
+	sdkinfo.SetHeader(req.Header)
 	// Copy http.DefaultClient so an application's process-wide settings (its
 	// transport, proxy or timeout) still apply, while the CheckRedirect below
 	// leaves the shared client untouched.
@@ -276,8 +275,6 @@ const MaxDocumentBytes = maxAttestationBytes
 
 const (
 	attestationEndpoint     = "/.well-known/tinfoil-attestation"
-	sdkNameHeader           = "Tinfoil-SDK"
-	sdkVersionHeader        = "Tinfoil-SDK-Version"
 	attestationFetchTimeout = 30 * time.Second
 	maxAttestationBytes     = 32 << 20
 )
