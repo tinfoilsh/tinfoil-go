@@ -48,7 +48,9 @@ func (c caller) key() memoryKey {
 }
 
 // refusal is the gateway's answer, with a client or server error status, to
-// a request for a replica with a nonce. For a caller's request it is the
+// a request for a replica: to one with a nonce, or to one for a timestamped
+// document when the answer names no replica, which the gateway then did not
+// pick. For a caller's request it is the
 // gateway's answer to that request, and err is what it amounts to for a
 // verification that no request started.
 type refusal struct {
@@ -85,8 +87,10 @@ func (r *refusal) response(req *http.Request) *http.Response {
 // The request lists the replicas labelled in verified as ones that the
 // client has verified. A gateway that selects one of them may answer 204,
 // without its document, and the document returned is then nil.
-// The error for a client or server error status in answer to a request with
-// a nonce is a refusal, which holds the answer.
+// The error for a client or server error status is a refusal, which holds
+// the answer, unless the answer to a request for a timestamped document
+// names a replica: the gateway picked that replica and has no such document
+// of it.
 func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
 	if nonce != nil && len(nonce) != document.NonceSize {
 		return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
@@ -123,7 +127,7 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, e
 		if errors.As(err, &status) && status.Code == http.StatusNotFound {
 			err = errs.Configuration(fmt.Errorf("model %q is not served by the gateway", c.model))
 		}
-		if nonce != nil && status != nil && status.Code >= http.StatusBadRequest {
+		if status != nil && status.Code >= http.StatusBadRequest && (nonce != nil || status.Header.Get(sealHeader) == "") {
 			err = &refusal{answer: status, err: err}
 		}
 		return "", CatalogEntry{}, nil, err

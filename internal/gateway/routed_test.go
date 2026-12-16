@@ -312,6 +312,44 @@ func TestAnotherRequestIsGivenAVerifiedReplicaWithoutItsDocument(t *testing.T) {
 	require.Equal(t, replica{host: "first", ref: "tinfoilsh/test", model: sealTestModel}, g.remembered("another"), "the client remembers the replica for the request")
 }
 
+// A gateway that picks a replica and has no timestamped document of it
+// answers with an error status and the replica's label. That is no refusal
+// of the pick: the client asks with a nonce, and uses the replica of that
+// answer.
+func TestAReplicaNamedWithoutATimestampedDocumentIsAskedWithANonce(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	server := testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		asked = append(asked, r.URL.Path)
+		w.Header().Set(sealHeader, "first")
+		w.Header().Set(repoHeader, "tinfoilsh/test")
+		if r.URL.Path == "/"+timestampedReplicaAttestationPath {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = io.WriteString(w, "document")
+	}))
+	testutil.TrustInDefaultTransport(t, server.Roots())
+	g := newRoutedGateway()
+	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+		return fetchReplica(ctx, server.URL, c, nonce, exclude, verified)
+	}
+
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
+	require.NoError(t, err)
+	req.Header.Set(modelHeader, sealTestModel)
+	resp, err := g.RoundTrip(req)
+	require.NoError(t, err)
+	resp.Body.Close()
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/" + timestampedReplicaAttestationPath, "/" + replicaAttestationPath}, asked)
+	require.Equal(t, []string{"first"}, g.sent, "the request is sealed to the replica of the answer to the nonce")
+	require.Equal(t, 1, g.verifications["first"])
+}
+
 // An answer without a document selects a replica only when the request
 // listed it and the client holds a valid verification of it under the policy
 // resolved from the answer. Otherwise the gateway is asked again without the
@@ -616,7 +654,19 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 	require.Equal(t, []string{"7", "no healthy replicas"}, []string{refused.answer.Header.Get("Retry-After"), string(refused.answer.Body)})
 	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
 	require.ErrorIs(t, err, errs.ErrNetwork)
-	require.False(t, errors.As(err, new(*refusal)), "an error answer to a request for a timestamped document is only a failure of that request")
+	require.ErrorAs(t, err, new(*refusal), "an error answer to a request for a timestamped document that names no replica is the gateway's refusal of the pick")
+
+	picked := answer
+	answer = func() *http.Response {
+		resp := picked()
+		resp.Header.Set(sealHeader, "label")
+		return resp
+	}
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
+	require.ErrorIs(t, err, errs.ErrNetwork)
+	require.False(t, errors.As(err, new(*refusal)), "one that names a replica is only a failure of that request")
+	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
+	require.ErrorAs(t, err, new(*refusal), "which any error answer to a request with a nonce ends")
 }
 
 // The request for a replica carries the caller's credential, so a redirect of

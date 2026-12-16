@@ -572,7 +572,9 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 // returns it once its attestation, which comes with the answer, verifies
 // under the policy resolved for the model. It asks for the replica's
 // timestamped document first, which the gateway can answer without the
-// replica, and with a nonce when that fails in any way. A replica whose
+// replica, and with a nonce when that request fails or its document does
+// not verify, unless the gateway refused the pick itself: an error answer
+// that names no replica is final. A replica whose
 // answer to a nonce fails is left out of the next answer, up to
 // maxPickAttempts answers. Each request lists the model's replicas that the
 // transport holds a verification of, which the gateway can then select
@@ -588,7 +590,7 @@ func (t *Transport) picked(ctx context.Context, c caller) (replica, *verifiedRep
 			verified = t.verifiedLabels(c.model, exclude)
 		}
 		answer, err := t.pick(ctx, c, nil, exclude, verified)
-		if (err != nil || answer.failure != nil) && ctx.Err() == nil {
+		if refused := errors.As(err, new(*refusal)); !refused && (err != nil || answer.failure != nil) && ctx.Err() == nil {
 			nonce, nonceErr := document.RandomNonce()
 			if nonceErr != nil {
 				return replica{}, nil, nonceErr
