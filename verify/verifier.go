@@ -240,13 +240,13 @@ func (v *Verifier) verifyV3TimestampedAt(docBytes []byte, pin Pin, verificationT
 	}, pin, verificationTime)
 }
 
-// VerifyV3Internal is VerifyV3At for an internal document, which binds the
+// VerifyV3Dated is VerifyV3At for a dated document, which binds the
 // attester's time as well as the caller's nonce. That time is the
 // verification time: the document is accepted only if its collateral holds
 // at the time it binds. An accepted document returns that time, and the
 // caller decides whether it is recent enough.
-func (v *Verifier) VerifyV3Internal(docBytes, nonce []byte, pin Pin) (*VerificationReport, time.Time, error) {
-	doc, parseErr := document.ParseInternal(docBytes, nonce)
+func (v *Verifier) VerifyV3Dated(docBytes, nonce []byte, pin Pin) (*VerificationReport, time.Time, error) {
+	doc, parseErr := document.ParseDated(docBytes, nonce)
 	issuedAt, _ := doc.IssuedAt()
 	report, err := v.appraise(func() (*document.Document, error) { return doc, parseErr }, pin, issuedAt)
 	if err != nil {

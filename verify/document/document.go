@@ -39,8 +39,8 @@ import (
 // place of a nonce: REPORT_DATA uses ReportDataV2Algorithm and
 // TimestampNonce(issued_at).
 //
-// An internal document carries both challenge.nonce and challenge.issued_at:
-// REPORT_DATA uses ReportDataV3Algorithm and InternalNonce(issued_at, nonce).
+// A dated document carries both challenge.nonce and challenge.issued_at:
+// REPORT_DATA uses ReportDataV3Algorithm and DatedNonce(issued_at, nonce).
 
 // Format registry (v3).
 const (
@@ -51,7 +51,7 @@ const (
 	ReportDataV1Algorithm = "https://tinfoil.sh/report-data/v1"
 	// ReportDataV2Algorithm is the derivation of a timestamped document.
 	ReportDataV2Algorithm = "https://tinfoil.sh/report-data/v2"
-	// ReportDataV3Algorithm is the derivation of an internal document.
+	// ReportDataV3Algorithm is the derivation of a dated document.
 	ReportDataV3Algorithm = "https://tinfoil.sh/report-data/v3"
 
 	// CryptoMaterialV1Format is the crypto_material section envelope.
@@ -411,12 +411,12 @@ func TimestampNonce(issuedAt time.Time) []byte {
 	return nonce
 }
 
-// InternalNonce returns the 32 bytes that take the nonce's place in an internal
+// DatedNonce returns the 32 bytes that take the nonce's place in a dated
 // document, in REPORT_DATA and as the nonce device evidence is collected
 // under: SHA-256 over ReportDataV3Algorithm, issuedAt as 8 bytes of
 // big-endian Unix seconds, and nonce, the NonceSize bytes the document
 // carries.
-func InternalNonce(issuedAt time.Time, nonce []byte) []byte {
+func DatedNonce(issuedAt time.Time, nonce []byte) []byte {
 	seconds := TimestampNonce(issuedAt)[NonceSize-issuedAtSize:]
 	h := sha256.New()
 	h.Write([]byte(ReportDataV3Algorithm))
@@ -453,7 +453,7 @@ func Parse(docBytes, expectedNonce []byte) (*Document, error) {
 		return nil, err
 	}
 	if doc.challenge.ReportDataAlgorithm == ReportDataV3Algorithm {
-		return nil, fmt.Errorf("an internal document is not a nonce document")
+		return nil, fmt.Errorf("a dated document is not a nonce document")
 	}
 	if doc.challenge.IssuedAt != "" {
 		return nil, fmt.Errorf("a timestamped document answers no nonce")
@@ -475,7 +475,7 @@ func ParseTimestamped(docBytes []byte) (*Document, error) {
 		return nil, fmt.Errorf("document carries no challenge.issued_at")
 	}
 	if doc.challenge.ReportDataAlgorithm == ReportDataV3Algorithm {
-		return nil, fmt.Errorf("an internal document is not a timestamped document")
+		return nil, fmt.Errorf("a dated document is not a timestamped document")
 	}
 	doc.issuedAt = doc.challenge.issuedAt()
 	if err := doc.bind(TimestampNonce(doc.issuedAt)); err != nil {
@@ -484,10 +484,10 @@ func ParseTimestamped(docBytes []byte) (*Document, error) {
 	return doc, nil
 }
 
-// ParseInternal is Parse for an internal document, which binds the time it was
+// ParseDated is Parse for a dated document, which binds the time it was
 // issued as well as expectedNonce. It does not judge whether the time, which
 // IssuedAt returns, is recent enough.
-func ParseInternal(docBytes, expectedNonce []byte) (*Document, error) {
+func ParseDated(docBytes, expectedNonce []byte) (*Document, error) {
 	if len(expectedNonce) != NonceSize {
 		return nil, fmt.Errorf("%w: expected nonce must be %d bytes, got %d", ErrInvalidInput, NonceSize, len(expectedNonce))
 	}
@@ -496,19 +496,19 @@ func ParseInternal(docBytes, expectedNonce []byte) (*Document, error) {
 		return nil, err
 	}
 	if doc.challenge.ReportDataAlgorithm != ReportDataV3Algorithm {
-		return nil, fmt.Errorf("document is not internal: challenge.report_data_algorithm is %q", doc.challenge.ReportDataAlgorithm)
+		return nil, fmt.Errorf("document is not dated: challenge.report_data_algorithm is %q", doc.challenge.ReportDataAlgorithm)
 	}
 	if doc.challenge.Nonce != hex.EncodeToString(expectedNonce) {
 		return nil, fmt.Errorf("challenge nonce does not match the expected nonce")
 	}
 	doc.issuedAt = doc.challenge.issuedAt()
-	if err := doc.bind(InternalNonce(doc.issuedAt, expectedNonce)); err != nil {
+	if err := doc.bind(DatedNonce(doc.issuedAt, expectedNonce)); err != nil {
 		return nil, err
 	}
 	return doc, nil
 }
 
-// IssuedAt returns the time a document from ParseTimestamped or ParseInternal
+// IssuedAt returns the time a document from ParseTimestamped or ParseDated
 // carries.
 func (d *Document) IssuedAt() (issuedAt time.Time, ok bool) {
 	if d == nil || !d.bound || d.challenge.IssuedAt == "" {

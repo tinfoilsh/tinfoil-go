@@ -16,12 +16,12 @@ import (
 type BuildInput struct {
 	// Nonce is the verifier's challenge, NonceSize bytes.
 	Nonce []byte
-	// IssuedAt, when set without Internal, takes the place of Nonce: the
+	// IssuedAt, when set without Dated, takes the place of Nonce: the
 	// document is timestamped.
 	IssuedAt time.Time
-	// Internal makes the document internal: it binds both Nonce and IssuedAt,
+	// Dated makes the document dated: it binds both Nonce and IssuedAt,
 	// which must then both be set.
-	Internal bool
+	Dated bool
 	// CryptoMaterial and DeviceEvidence are the endorsed sections, hash-bound
 	// into the quote's REPORT_DATA. A nil slice endorses no items.
 	CryptoMaterial []CryptoMaterialItem
@@ -57,13 +57,13 @@ func Build(in BuildInput, generateQuote QuoteGenerator) ([]byte, error) {
 	nonce := slices.Clone(in.Nonce)
 	bound := challenge{Nonce: hex.EncodeToString(nonce), ReportDataAlgorithm: ReportDataV1Algorithm}
 	switch {
-	case in.Internal:
+	case in.Dated:
 		if seconds := in.IssuedAt.Unix(); len(nonce) != NonceSize || in.IssuedAt.IsZero() || seconds < 0 || seconds > maxIssuedAt {
-			return nil, fmt.Errorf("%w: an internal document takes a %d-byte nonce and a time from 1970 on", ErrInvalidInput, NonceSize)
+			return nil, fmt.Errorf("%w: a dated document takes a %d-byte nonce and a time from 1970 on", ErrInvalidInput, NonceSize)
 		}
 		issuedAt := TimestampNonce(in.IssuedAt)[NonceSize-issuedAtSize:]
 		bound = challenge{Nonce: hex.EncodeToString(nonce), IssuedAt: hex.EncodeToString(issuedAt), ReportDataAlgorithm: ReportDataV3Algorithm}
-		nonce = InternalNonce(in.IssuedAt, nonce)
+		nonce = DatedNonce(in.IssuedAt, nonce)
 	case !in.IssuedAt.IsZero():
 		if seconds := in.IssuedAt.Unix(); len(nonce) != 0 || seconds < 0 || seconds > maxIssuedAt {
 			return nil, fmt.Errorf("%w: a timestamped document takes no nonce and a time from 1970 on", ErrInvalidInput)
@@ -114,7 +114,7 @@ type endorsed struct {
 
 // endorse serializes each endorsed section once, holds it to Parse's rules,
 // and derives the REPORT_DATA the sections bind under algorithm for nonce,
-// a verifier's nonce or the bytes of TimestampNonce or InternalNonce.
+// a verifier's nonce or the bytes of TimestampNonce or DatedNonce.
 func endorse(algorithm string, nonce []byte, cryptoMaterial []CryptoMaterialItem, deviceEvidence []DeviceEvidenceItem) (*endorsed, error) {
 	if len(nonce) != NonceSize {
 		return nil, fmt.Errorf("nonce must be %d bytes, got %d", NonceSize, len(nonce))

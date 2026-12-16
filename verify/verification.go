@@ -166,7 +166,7 @@ type VerificationMetadata struct {
 	Verifier SoftwareIdentity
 	// VerifiedAt is the instant that the document was appraised at: read once from
 	// the local clock by VerifyV3, the caller's verificationTime for
-	// VerifyV3At, or the time the document binds for VerifyV3Internal. It is
+	// VerifyV3At, or the time the document binds for VerifyV3Dated. It is
 	// not a freshness guarantee.
 	VerifiedAt time.Time
 	// Host is the enclave that the client contacted for the document, a host
