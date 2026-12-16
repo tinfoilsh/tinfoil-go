@@ -22,8 +22,9 @@ type GatewayOptions struct {
 	// only from the tinfoil-inference config registry project that the
 	// gateway, or the Catalog, names for it, which its replicas are verified
 	// against; a
-	// request for any other model fails with ErrConfiguration without
-	// contacting a replica.
+	// request for a model that they name anything else for, or that the
+	// Catalog lacks, fails with ErrConfiguration without contacting a
+	// replica.
 	ModelPins map[string]ModelPin
 	// Policy is the verification policy for models without a pin and for
 	// pins that set no Policy; the zero Policy keeps every default.
@@ -114,7 +115,19 @@ type VerificationAttempt = gateway.VerificationAttempt
 // WebSocket upgrades are refused. A JSON object body that repeats its model,
 // user_cache_secret or cache_salt member is refused with ErrConfiguration
 // before it is sent, since a server could read a different repeat from the one
-// that the client routed on.
+// that the client routed on. A request that names no model is refused with
+// ErrConfiguration before the gateway is asked for a replica.
+//
+// When the gateway refuses to select a replica for a request, for example
+// with 404 for a model that it does not serve or with 503 for one without a
+// healthy replica, its answer is the request's response, as its refusal of a
+// sealed request is: nothing is verified or sealed, and no enclave
+// authenticates the answer. An OpenAIClient reports it as an API error. The
+// refusal does not replace the failure of a replica that the gateway
+// selected for the request before: that request fails with the replica's
+// ErrAttestation error.
+// EnsureVerified and Reverify, which have no response, report a 404 as an
+// ErrConfiguration error and any other error status as an ErrNetwork error.
 type GatewayHTTPClient struct {
 	*http.Client
 	// secure is the client OpenAI clients use, which changes to the embedded

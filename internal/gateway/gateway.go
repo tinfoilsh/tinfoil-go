@@ -378,6 +378,12 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 			var r replica
 			var rt *verifiedReplicaTransport
 			if r, rt, err = t.candidate(ctx, c, ""); err != nil {
+				// No request asked for the replica, so the gateway's
+				// refusal is no answer to one.
+				var refused *refusal
+				if errors.As(err, &refused) {
+					err = refused.err
+				}
 				return nil, err
 			}
 			if !force {
@@ -518,6 +524,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	r, rt, err := t.candidate(req.Context(), c, prefix)
 	if err != nil {
 		closeRequestBody(req)
+		// The gateway's refusal to pick a replica for the request is its
+		// answer to the request, as its refusal of a sealed request is.
+		var refused *refusal
+		if errors.As(err, &refused) {
+			return refused.response(req), nil
+		}
 		return nil, err
 	}
 	hasBody := req.Body != nil && req.Body != http.NoBody
@@ -569,6 +581,11 @@ func listsModels(req *http.Request) bool {
 // first that verifies of the replicas that the gateway has named for c, in
 // the same order, and with none of those the replica that the gateway picks.
 func (t *Transport) candidate(ctx context.Context, c caller, prefix string) (replica, *verifiedReplicaTransport, error) {
+	// No replica serves a request that names no model, and a gateway that is
+	// asked for one answers as for a model that it does not serve.
+	if strings.TrimSpace(c.model) == "" {
+		return replica{}, nil, errs.Configuration(errors.New("request names no model"))
+	}
 	if t.routes == nil {
 		catalog, err := t.catalog(ctx)
 		if err != nil {
@@ -628,6 +645,11 @@ func (t *Transport) picked(ctx context.Context, c caller, prefix string) (replic
 			answer, err = t.pick(ctx, c, prefix, nonce, exclude)
 		}
 		if err != nil {
+			// The gateway's refusal to pick another replica does not
+			// replace the failure of the one that it picked before.
+			if failure != nil && errors.As(err, new(*refusal)) {
+				return replica{}, nil, failure
+			}
 			return replica{}, nil, err
 		}
 		if failure = answer.failure; failure != nil {
