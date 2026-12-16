@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/internal/cachesecret"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
 	"github.com/tinfoilsh/tinfoil-go/internal/verifytest"
@@ -230,21 +232,20 @@ func TestSealUploadReplay(t *testing.T) {
 	}
 }
 
-// The cache secret and the cache salt that a body carries for the root secret
-// test-secret, and the cache prefix of SPEC §14.7.4's vector: secret
-// test-secret, Authorization: Bearer test-api-key, and specCacheBody, whose
-// prompt_cache_key lets a prompt under the floor carry its prefix.
+// The client specification's vector for the root secret test-secret: the
+// cache secret and the cache salt that a body carries, and the cache hints
+// of specCacheBody.
 const (
-	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","messages":[{"role":"user","content":"hello"}]}`
+	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","tools":[{"strict":true,"name":"f","n":1.5}],"messages":[{"role":"system","content":"sys"},{"role":"user","content":"hello"}]}`
 	specCacheSecret = "KqdnLRGE_WzkenhJak71wArWVJYxTL01IFGkqxcX3Q4"
 	specCacheSalt   = "F2pNViQ1aUPagy4IE_5pVQqz2FJKADsdYuTEsV0tFes"
-	specCachePrefix = "bb740d0959bbedefd64313c549e35475238b35a15920b0e05745a5e7a1895ec0"
+	specCacheHints  = "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; k=51bdb59471bd66de059ebb31078d37a3; t=6d8e0eab54c5877e6fddf427d0ad6bc0; s=f182391294f72c108830a4841b5eecc1; u=547ca5cd239b55d21b629ae556826be4; c=36a2a06026fdd9f98935dbc585c5c944; n=174"
 )
 
 func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 	for _, contentType := range []string{"application/json", "application/json; charset=utf-8"} {
 		t.Run("contentType="+contentType, func(t *testing.T) {
-			var bodies, prefixes, urls []string
+			var bodies, hints, urls []string
 			seal := sealTestTransport(func(host string) (http.RoundTripper, error) {
 				return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 					defer req.Body.Close()
@@ -254,7 +255,8 @@ func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 					urls = append(urls, req.URL.String())
 					require.Equal(t, "test-model", req.Header.Get(modelHeader))
 					require.Equal(t, host, req.Header.Get(sealHeader))
-					prefixes = append(prefixes, req.Header.Get(cachePrefixHeader))
+					require.Equal(t, []string{sdkinfo.Name, sdkinfo.Version()}, []string{req.Header.Get("Tinfoil-SDK"), req.Header.Get("Tinfoil-SDK-Version")})
+					hints = append(hints, req.Header.Get(hintsHeader))
 					if host == sealTestInitial {
 						return sealMismatch("next.example"), nil
 					}
@@ -279,10 +281,10 @@ func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 			require.NoError(t, json.Unmarshal([]byte(bodies[0]), &fields))
 			require.JSONEq(t, `"`+specCacheSecret+`"`, string(fields[cachesecret.Field]))
 			require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cachesecret.SaltField]))
-			require.Equal(t, specCachePrefix, prefixes[0])
-			require.Equal(t, prefixes[0], prefixes[1])
+			require.Equal(t, []string{specCacheHints, specCacheHints}, hints)
 			require.Empty(t, req.Header.Get(modelHeader))
-			require.Empty(t, req.Header.Get(cachePrefixHeader))
+			require.Empty(t, req.Header.Get(hintsHeader))
+			require.Empty(t, req.Header.Get("Tinfoil-SDK"))
 			require.Empty(t, req.Header.Get(sealHeader))
 		})
 	}
@@ -290,12 +292,11 @@ func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
 
 func TestSealFallsOverToAReplicaThatVerifies(t *testing.T) {
 	hosts := []string{"a.example", "b.example", "c.example"}
-	order := rank(hosts, specCachePrefix, "")
 	failure := errors.New("verification failed")
 	var verified, sent []string
 	seal := sealTestTransport(func(host string) (http.RoundTripper, error) {
 		verified = append(verified, host)
-		if host != order[2] {
+		if host != "c.example" {
 			return nil, failure
 		}
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
@@ -313,12 +314,39 @@ func TestSealFallsOverToAReplicaThatVerifies(t *testing.T) {
 	resp, err := seal.RoundTrip(req)
 	require.NoError(t, err)
 	resp.Body.Close()
-	require.Equal(t, order, verified, "replicas are verified in rank order until one passes")
-	require.Equal(t, []string{order[2]}, sent, "the request is sealed only to a replica that verified")
+	require.Equal(t, "c.example", verified[len(verified)-1], "replicas are verified until one passes")
+	require.Len(t, slices.Compact(slices.Sorted(slices.Values(verified))), len(verified), "each at most once")
+	require.Equal(t, []string{"c.example"}, sent, "the request is sealed only to a replica that verified")
+}
+
+// From a catalog, a request's replica is any of the model's hosts, and the
+// client remembers it for the request's hints as it remembers one that the
+// gateway picks.
+func TestARequestStaysOnItsReplicaOfACatalog(t *testing.T) {
+	const requests = 16
+	var sent []string
+	seal := sealTestTransport(func(host string) (http.RoundTripper, error) {
+		return roundTripFunc(func(*http.Request) (*http.Response, error) {
+			sent = append(sent, host)
+			return newResponse(http.StatusNoContent, ""), nil
+		}), nil
+	})
+	seal.catalog = staticCatalog(Catalog{sealTestModel: {Repo: "tinfoilsh/test", Hosts: []string{"a.example", "b.example", "c.example", "d.example"}}})
+	for range requests {
+		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
+		require.NoError(t, err)
+		req.Header.Set(modelHeader, sealTestModel)
+		req.Header.Set(hintsHeader, "conversation")
+		resp, err := seal.RoundTrip(req)
+		require.NoError(t, err)
+		resp.Body.Close()
+	}
+	require.Len(t, sent, requests)
+	require.Len(t, slices.Compact(sent), 1, "every request of the conversation goes to the replica of the first")
 }
 
 // sealCacheScope sends body through a gateway transport whose client-level
-// secret is clientSecret, and returns the cache secret and cache prefix the
+// secret is clientSecret, and returns the cache secret and cache hints the
 // replica received.
 func sealCacheScope(t *testing.T, clientSecret, authorization, body string) (json.RawMessage, string) {
 	t.Helper()
@@ -329,7 +357,7 @@ func sealCacheScope(t *testing.T, clientSecret, authorization, body string) (jso
 func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body string) (json.RawMessage, string) {
 	t.Helper()
 	var fields map[string]json.RawMessage
-	var prefix string
+	var hints string
 	seal := sealTestTransport(func(string) (http.RoundTripper, error) {
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
@@ -337,7 +365,7 @@ func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body stri
 			require.NoError(t, err)
 			require.NotContains(t, string(sent), `"`+clientSecret+`"`, "the root secret never leaves the client")
 			require.NoError(t, json.Unmarshal(sent, &fields))
-			prefix = req.Header.Get(cachePrefixHeader)
+			hints = req.Header.Get(hintsHeader)
 			return newResponse(http.StatusNoContent, ""), nil
 		}), nil
 	})
@@ -351,7 +379,7 @@ func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body stri
 	resp, err := seal.RoundTrip(req)
 	require.NoError(t, err)
 	resp.Body.Close()
-	return fields[cachesecret.Field], prefix
+	return fields[cachesecret.Field], hints
 }
 
 // The body carries a secret derived from the root secret, which is the
@@ -369,24 +397,24 @@ func TestSealSetsTheDerivedCacheSecret(t *testing.T) {
 		require.Equal(t, want, string(got), name)
 	}
 
-	gotSecret, gotPrefix := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model","user_cache_secret":"test-secret"}`)
+	gotSecret, gotHints := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model","user_cache_secret":"test-secret"}`)
 	require.Equal(t, want, string(gotSecret), "the body's own secret is the root secret")
-	_, wantPrefix := sealCacheScope(t, "test-secret", "Bearer test-api-key", `{"model":"test-model"}`)
-	require.Equal(t, wantPrefix, gotPrefix)
+	require.Contains(t, gotHints, "; p=2887dac03c29918ecc3f73d87cbdcb32;", "and the cache hints are keyed on it")
 	clientSecret, _ := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model"}`)
 	require.NotEqual(t, clientSecret, gotSecret)
 }
 
-// The cache secret and the cache salt depend on the root secret alone, not on
-// the credential, and the salt replaces a caller's. The cache prefix is keyed
-// on the Bearer credential.
-func TestSealCacheSecretAndSaltUseNoCredential(t *testing.T) {
+// The cache secret, the cache salt and the cache hints depend on the root
+// secret alone, not on the credential, and the salt replaces a caller's.
+func TestSealCacheScopeUsesNoCredential(t *testing.T) {
 	for _, authorization := range []string{"Bearer test-api-key", "Bearer other-api-key", "Basic test-api-key", ""} {
 		var fields map[string]json.RawMessage
+		var hints string
 		seal := sealTestTransport(func(string) (http.RoundTripper, error) {
 			return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 				defer req.Body.Close()
 				require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
+				hints = req.Header.Get(hintsHeader)
 				return newResponse(http.StatusNoContent, ""), nil
 			}), nil
 		})
@@ -402,22 +430,8 @@ func TestSealCacheSecretAndSaltUseNoCredential(t *testing.T) {
 		resp.Body.Close()
 		require.JSONEq(t, `"`+specCacheSecret+`"`, string(fields[cachesecret.Field]), "%q", authorization)
 		require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cachesecret.SaltField]), "%q", authorization)
+		require.Equal(t, "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; n=50", hints, "%q", authorization)
 	}
-
-	for _, authorization := range []string{"Bearer test-api-key", "bearer test-api-key", " BEARER  test-api-key "} {
-		_, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
-		require.Equal(t, specCachePrefix, prefix, "%q", authorization)
-	}
-	_, noKeyPrefix := sealCacheScope(t, "test-secret", "", specCacheBody)
-	for _, authorization := range []string{"Basic test-api-key", "Bearertest-api-key", "Bearer"} {
-		_, prefix := sealCacheScope(t, "test-secret", authorization, specCacheBody)
-		require.Equal(t, noKeyPrefix, prefix, "%q carries no Bearer credential", authorization)
-	}
-	_, otherPrefix := sealCacheScope(t, "test-secret", "Bearer other-api-key", specCacheBody)
-	for _, prefix := range []string{noKeyPrefix, otherPrefix} {
-		require.NotEqual(t, specCachePrefix, prefix, "each API key routes on its own prefix")
-	}
-	require.NotEqual(t, noKeyPrefix, otherPrefix, "each API key routes on its own prefix")
 }
 
 func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {
@@ -425,7 +439,7 @@ func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {
 	failure := errors.New("verification failed")
 	for _, host := range []string{"c.example", "b.example", "a.example"} {
 		verified := verifytest.NewReport(verifytest.Fields{ConfigRepo: "tinfoilsh/model"})
-		seal.enclaves.loadOrStore(replica{host: host, ref: "tinfoilsh/model"}, &verifiedReplicaTransport{
+		seal.enclaves.put(replica{host: host, ref: "tinfoilsh/model"}, &verifiedReplicaTransport{
 			currentVerification: func() *verify.VerificationReport {
 				if host == "a.example" {
 					return verified
@@ -441,7 +455,7 @@ func TestGatewayReplicasNamesReplicaHosts(t *testing.T) {
 				}
 				return verified, nil
 			},
-		})
+		}, maxReplicas, true)
 	}
 	got := seal.Replicas()
 	require.Len(t, got, 2, "a replica with no attempt has no entry")
@@ -469,7 +483,7 @@ func TestGatewayReplicasKeepTheirOwnLastAttempt(t *testing.T) {
 			hosts = append(hosts, host)
 		}
 		hostsOrder := []string{"a.example", "b.example"}
-		order := rank(hostsOrder, sealTestModel, "")
+		order := hostsOrder
 		bad, good := order[0], order[1]
 		seal := &Transport{
 			policy:  sealTestPolicy,
@@ -516,7 +530,7 @@ func TestGatewayEnsureVerifiedFallsOver(t *testing.T) {
 	verified := verifytest.NewReport(verifytest.Fields{ConfigRepo: "tinfoilsh/test"})
 	failure := errors.New("verification failed")
 	hosts := []string{"a.example", "b.example", "c.example"}
-	order := rank(hosts, sealTestModel, "")
+	order := hosts
 	buildFails, expired := order[0], order[1]
 	catalog := staticCatalog(Catalog{sealTestModel: {Repo: "tinfoilsh/test", Hosts: hosts}})
 	newGateway := func(attempts *[]string, build func(replica) (*verifiedReplicaTransport, error)) *Transport {
@@ -539,7 +553,7 @@ func TestGatewayEnsureVerifiedFallsOver(t *testing.T) {
 	got, err := seal.EnsureVerified(context.Background(), sealTestModel)
 	require.NoError(t, err)
 	require.Same(t, verified, got)
-	require.Equal(t, order, attempts, "replicas are tried in the model's fixed order until one verifies")
+	require.Equal(t, order, attempts, "replicas are tried in the catalog's order until one verifies")
 
 	attempts = nil
 	unreachable := newGateway(&attempts, func(replica) (*verifiedReplicaTransport, error) { return nil, failure })

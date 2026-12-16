@@ -1,14 +1,23 @@
 package sdkinfo
 
 import (
+	"net/http"
 	"runtime/debug"
 	"strings"
 )
 
 const (
-	Name       = "tinfoil-go"
-	modulePath = "github.com/tinfoilsh/tinfoil-go"
+	Name          = "tinfoil-go"
+	modulePath    = "github.com/tinfoilsh/tinfoil-go"
+	nameHeader    = "Tinfoil-SDK"
+	versionHeader = "Tinfoil-SDK-Version"
 )
+
+// SetHeader sets the headers that tell a server the SDK's name and version.
+func SetHeader(h http.Header) {
+	h.Set(nameHeader, Name)
+	h.Set(versionHeader, Version())
+}
 
 func Version() string {
 	return version(debug.ReadBuildInfo())

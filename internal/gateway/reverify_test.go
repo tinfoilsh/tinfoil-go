@@ -28,7 +28,7 @@ func replicaReport(tag string) *verify.VerificationReport {
 	}})
 }
 
-// reverifyGateway serves sealTestModel from two replicas, in the model's
+// reverifyGateway serves sealTestModel from two replicas, in the catalog's
 // order first and second, verified through real transports. Each fetch of a
 // replica's document returns a fresh report tagged "<host>#<n>", unless
 // fail returns an error for that host and fetch number.
@@ -42,8 +42,7 @@ type reverifyGateway struct {
 
 func newReverifyGateway() *reverifyGateway {
 	hosts := []string{"a.example", "b.example"}
-	order := rank(hosts, sealTestModel, "")
-	g := &reverifyGateway{first: order[0], second: order[1], fetches: map[string]int{}, fail: func(string, int) error { return nil }}
+	g := &reverifyGateway{first: hosts[0], second: hosts[1], fetches: map[string]int{}, fail: func(string, int) error { return nil }}
 	g.Transport = &Transport{
 		policy:  sealTestPolicy,
 		catalog: staticCatalog(Catalog{sealTestModel: {Repo: "tinfoilsh/test", Hosts: hosts}}),

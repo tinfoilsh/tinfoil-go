@@ -123,7 +123,6 @@ func TestAModelListRequestIsNotFollowedOffTheGateway(t *testing.T) {
 
 const jsonType = "application/json"
 
-// gatewayAnswer is an answer of a refusingGateway.
 type gatewayAnswer struct {
 	status int
 	header map[string]string

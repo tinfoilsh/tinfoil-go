@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 )
 
@@ -55,6 +56,7 @@ func TestFetchCatalogJoinsUnderTheGatewayURL(t *testing.T) {
 		var fetched []string
 		http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			fetched = append(fetched, req.URL.String())
+			require.Equal(t, []string{sdkinfo.Name, sdkinfo.Version()}, []string{req.Header.Get("Tinfoil-SDK"), req.Header.Get("Tinfoil-SDK-Version")}, "the gateway is told the SDK's name and version")
 			return newResponse(http.StatusOK, `{}`), nil
 		})
 		_, err := FetchCatalog(context.Background(), gatewayURL)

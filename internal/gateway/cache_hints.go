@@ -2,32 +2,52 @@ package gateway
 
 import (
 	"bytes"
+	"crypto/hkdf"
+	"crypto/hmac"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 )
 
 const (
-	// A cache prefix covers what the model router keys a request on, under
-	// the router's bounds, so that a gateway keeps together the requests
-	// that a router keeps together: the prompt_cache_key, and the tools, the
-	// system message and the first user message within prefixWindowBytes
-	// between the three. As with the router, only a prompt of at least
-	// minPrefixPromptBytes, or a request with a prompt_cache_key, has one.
-	prefixWindowBytes    = 1024
-	minPrefixPromptBytes = 4096
-	promptCacheKeyField  = "prompt_cache_key"
-	chatCompletionsPath  = "/chat/completions"
-	completionsPath      = "/completions"
-	responsesPath        = "/responses"
+	// The cache hints of a request tell a gateway which requests belong
+	// together without telling it what they say: a token for the cache
+	// partition and one for each field that the model router keys a request
+	// on, each a keyed hash under a key that is derived from the root
+	// secret, and the size of the body.
+	hintsHeader    = "X-Tinfoil-Cache-Hints"
+	hintsDomainTag = "tinfoil/client-cache-hints/v1"
+	hintsVersion   = "v=1"
+	// hintsSizeMember leads the size of the body, the header's last member.
+	hintsSizeMember = "; n="
+	hintsTokenBytes = 16
+	// hintsFieldBytes is how much of the tools, of the system message and of
+	// the first user message a token covers, each for itself. One more token
+	// covers the whole first user message.
+	hintsFieldBytes     = 1024
+	promptCacheKeyField = "prompt_cache_key"
+	chatCompletionsPath = "/chat/completions"
+	completionsPath     = "/completions"
+	responsesPath       = "/responses"
 )
 
-// prefixInput returns the bytes that the cache prefix of a request to path is
-// the HMAC of, and nil for a request that carries no prefix.
-func prefixInput(path string, fields map[string]json.RawMessage) []byte {
-	// Numbers stay as the body writes them, so a prefix does not depend on
+// cacheHints returns the cache hints of a request to path whose body has
+// fields and size bytes, under secret, the root secret. A token is left out
+// when the body has nothing for it.
+func cacheHints(secret, path string, fields map[string]json.RawMessage, size int) (string, error) {
+	key, err := hkdf.Key(sha256.New, []byte(secret), nil, hintsDomainTag, sha256.Size)
+	if err != nil {
+		return "", errs.Configuration(fmt.Errorf("deriving the cache hints key: %w", err))
+	}
+	// Numbers stay as the body writes them, so a token does not depend on
 	// how a language prints a float.
 	value := func(name string) (v any) {
 		decoder := json.NewDecoder(bytes.NewReader(fields[name]))
@@ -36,43 +56,50 @@ func prefixInput(path string, fields map[string]json.RawMessage) []byte {
 		return v
 	}
 	promptCacheKey, _ := value(promptCacheKeyField).(string)
-	tools := value("tools")
 	var system, user any
-	promptBytes := valueLen(tools)
 	switch {
 	case strings.HasSuffix(path, chatCompletionsPath):
-		messages := value("messages")
-		if list, ok := messages.([]any); ok {
+		if list, ok := value("messages").([]any); ok {
 			// Clients use either role for the system prompt.
 			system = firstMessageContent(list, "system", "developer")
 			user = firstMessageContent(list, "user")
 		}
-		promptBytes += messageContentLen(messages)
 	case strings.HasSuffix(path, completionsPath):
 		user = value("prompt")
-		promptBytes += valueLen(user)
 	case strings.HasSuffix(path, responsesPath):
 		system = value("instructions")
-		input := value("input")
-		switch input := input.(type) {
+		switch input := value("input").(type) {
 		case string:
 			user = input
 		case []any:
 			user = firstMessageContent(input, "user")
+			if system == nil {
+				system = firstMessageContent(input, "system", "developer")
+			}
 		}
-		promptBytes += valueLen(system) + messageContentLen(input)
 	}
-	if promptCacheKey == "" && (promptBytes < minPrefixPromptBytes || tools == nil && system == nil && user == nil) {
-		return nil
+	token := func(name string, input []byte) string {
+		mac := hmac.New(sha256.New, key)
+		mac.Write(append([]byte(name), 0))
+		mac.Write(input)
+		return "; " + name + "=" + hex.EncodeToString(mac.Sum(nil)[:hintsTokenBytes])
 	}
-	input := appendLengthPrefixed(nil, promptCacheKey)
-	budget := prefixWindowBytes
-	for _, field := range []any{tools, system, user} {
-		flat := flattenValue(field, budget)
-		budget -= len(flat)
-		input = appendLengthPrefixed(input, string(flat))
+	hints := hintsVersion + token("p", nil)
+	for _, field := range []struct {
+		name  string
+		input []byte
+	}{
+		{"k", []byte(promptCacheKey)},
+		{"t", flattenValue(value("tools"), hintsFieldBytes)},
+		{"s", flattenValue(system, hintsFieldBytes)},
+		{"u", flattenValue(user, hintsFieldBytes)},
+		{"c", flattenValue(user, math.MaxInt)},
+	} {
+		if len(field.input) > 0 {
+			hints += token(field.name, field.input)
+		}
 	}
-	return input
+	return hints + hintsSizeMember + strconv.Itoa(size), nil
 }
 
 // firstMessageContent returns the content of the first message whose role is
@@ -88,39 +115,6 @@ func firstMessageContent(messages []any, roles ...string) any {
 		}
 	}
 	return nil
-}
-
-// messageContentLen sums valueLen over the content of each message of a
-// list, and measures any other value directly.
-func messageContentLen(v any) int {
-	list, ok := v.([]any)
-	if !ok {
-		return valueLen(v)
-	}
-	n := 0
-	for _, m := range list {
-		if message, ok := m.(map[string]any); ok {
-			n += valueLen(message["content"])
-		}
-	}
-	return n
-}
-
-// valueLen sums the string bytes reachable from v.
-func valueLen(v any) (n int) {
-	switch x := v.(type) {
-	case string:
-		n = len(x)
-	case []any:
-		for _, e := range x {
-			n += valueLen(e)
-		}
-	case map[string]any:
-		for _, e := range x {
-			n += valueLen(e)
-		}
-	}
-	return n
 }
 
 // flattenValue renders a decoded JSON value into at most budget bytes that
@@ -165,7 +159,7 @@ func appendFlattened(buf []byte, v any, budget int) []byte {
 
 // appendFramed appends s behind its length, cut so that the frame ends within
 // budget. The length is that of the bytes kept: what lies past the budget
-// changes nothing, so a prompt that grows keeps its prefix.
+// changes nothing, so a prompt that grows keeps its token.
 func appendFramed(buf []byte, s string, budget int) []byte {
 	room := budget - len(buf) - 4
 	if room <= 0 {
