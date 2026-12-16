@@ -16,8 +16,8 @@ import (
 type BuildInput struct {
 	// Nonce is the verifier's challenge, NonceSize bytes.
 	Nonce []byte
-	// IssuedAt, when set, takes the place of Nonce: the document is
-	// timestamped.
+	// IssuedAt, when set without Internal, takes the place of Nonce: the
+	// document is timestamped.
 	IssuedAt time.Time
 	// Internal makes the document internal: it binds both Nonce and IssuedAt,
 	// which must then both be set.
