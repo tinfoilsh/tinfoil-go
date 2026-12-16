@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -462,47 +461,5 @@ func TestCallersAreKeptUnderADigestOfTheirCredential(t *testing.T) {
 	require.Contains(t, g.routes.known, callerKey{sealTestModel, sha256.Sum256([]byte("Bearer one"))})
 	for key := range g.routes.known {
 		require.NotContains(t, fmt.Sprintf("%s", key), "Bearer", "no key holds the header")
-	}
-}
-
-// Two access tokens of one subject share a cache salt and a cache prefix, and
-// nothing else: each is its own caller, asks for its own replica and goes on
-// to the gateway as it is.
-func TestTokensOfOneSubjectShareACacheScopeAndNothingElse(t *testing.T) {
-	type sealed struct{ authorization, prefix, salt string }
-	var sent []sealed
-	g := newRoutedGateway("first")
-	g.secret = "test-secret"
-	build := g.build
-	g.build = func(r replica) (*verifiedReplicaTransport, error) {
-		rt, err := build(r)
-		next := rt.transport
-		rt.transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
-			var fields map[string]json.RawMessage
-			require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
-			sent = append(sent, sealed{req.Header.Get("Authorization"), req.Header.Get(cachePrefixHeader), string(fields[cacheSaltField])})
-			return next.RoundTrip(req)
-		})
-		return rt, err
-	}
-	first := "Bearer " + compactToken(specTokenHeader, specTokenPayload, "c2lnbmF0dXJl")
-	renewed := "Bearer " + compactToken(specTokenHeader, specTokenPayload, "YW5vdGhlcg")
-	for _, authorization := range []string{first, renewed} {
-		req, err := http.NewRequest(http.MethodPost, "https://gateway.example/v1/chat/completions", strings.NewReader(specCacheBody))
-		require.NoError(t, err)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", authorization)
-		resp, err := g.RoundTrip(req)
-		require.NoError(t, err)
-		resp.Body.Close()
-	}
-	scope := sealed{prefix: specCachePrefix, salt: `"` + specCacheSalt + `"`}
-	require.Equal(t, []sealed{{first, scope.prefix, scope.salt}, {renewed, scope.prefix, scope.salt}}, sent, "each request goes on under its own token, with the salt and the prefix of the subject")
-
-	require.Len(t, g.picks, 2, "a renewed token is another caller")
-	require.Equal(t, []string{first, renewed}, []string{g.picks[0].caller.authorization, g.picks[1].caller.authorization}, "the request for a replica carries the token itself")
-	require.Len(t, g.routes.known, 2)
-	for _, authorization := range []string{first, renewed} {
-		require.Contains(t, g.routes.known, callerKey{sealTestModel, sha256.Sum256([]byte(authorization))}, "a caller is kept under the digest of its Authorization header")
 	}
 }

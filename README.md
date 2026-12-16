@@ -53,7 +53,7 @@ func main() {
 
 ## Prompt-Cache Scope Through an Enclave Client
 
-The router client adds `user_cache_secret` to the bodies of chat completion, completion and response requests: a non-empty secret that the request already carries wins, then the client's `UserCacheSecret`, then a random secret that is generated once per process. (The gateway client resolves its secret the same way and derives a `cache_salt` from it.) An `EnclaveHTTPClient` sends bodies as they are. When you point one at Tinfoil's router, for example in a service that forwards raw OpenAI-style requests, wrap its transport with `tinfoil.NewCacheSecretTransport`, which adds the field in the same way:
+The router and gateway clients scope the prompt cache of chat completion, completion and response requests with a secret: a non-empty `user_cache_secret` that the request already carries wins, then the client's `UserCacheSecret`, then a random secret that is generated once per process. That secret never leaves the client: the body's `user_cache_secret` and `cache_salt` are set to values derived from it, in place of any that the caller wrote. An `EnclaveHTTPClient` sends bodies as they are. When you point one at Tinfoil's router, for example in a service that forwards raw OpenAI-style requests, wrap its transport with `tinfoil.NewCacheSecretTransport`, which sets the fields in the same way:
 
 ```go
 client, err := tinfoil.NewEnclaveHTTPClient(ctx, "inference.tinfoil.sh",
@@ -67,7 +67,7 @@ secret := ""
 client.Transport = tinfoil.NewCacheSecretTransport(client.Transport, secret)
 ```
 
-The wrapper sits above the attested transport, so the field is added before the body is sealed (EHBP) or sent over the pinned connection (TLS), and it only rewrites request bodies, so the client still verifies the enclave and refuses other origins. It changes only POST requests to paths that end in `/chat/completions`, `/completions` or `/responses` whose body is one JSON object, and leaves a field that isn't an empty string as it is. An `OpenAIClient` doesn't send through the embedded client's `Transport`, so with one, set the field in each request, for example with `option.WithJSONSet("user_cache_secret", s)`.
+The wrapper sits above the attested transport, so the fields are set before the body is sealed (EHBP) or sent over the pinned connection (TLS), and it only rewrites request bodies, so the client still verifies the enclave and refuses other origins. It changes only POST requests to paths that end in `/chat/completions`, `/completions` or `/responses` whose body is one JSON object. An `OpenAIClient` doesn't send through the embedded client's `Transport`, so with one, set the field in each request, for example with `option.WithJSONSet("user_cache_secret", s)`.
 
 ## Documentation
 
