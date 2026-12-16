@@ -33,11 +33,12 @@ import (
 // place of any that the caller wrote.
 //
 // A body that isn't one JSON object, such as a multipart form, is sent as it
-// is. Otherwise the transport re-encodes the object, which may reorder its
-// members but keeps every number's digits, and it sets the request's
-// ContentLength, Content-Length header and GetBody for the new body, so that
-// a layer below it that replays the request, such as the attested client's
-// retry after a key rotation, sends the same bytes.
+// is. Every other body is re-encoded, also one whose strings aren't valid
+// UTF-8, which may reorder its members but keeps every number's digits, and
+// the transport sets the request's ContentLength, Content-Length header and
+// GetBody for the new body, so that a layer below it that replays the
+// request, such as the attested client's retry after a key rotation, sends
+// the same bytes.
 //
 // Wrap the transport of an attested client, so that the members are set
 // before the client seals the body (EHBP) or sends it over the pinned
