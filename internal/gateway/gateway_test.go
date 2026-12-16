@@ -333,7 +333,10 @@ func sealCacheScopeAt(t *testing.T, path, clientSecret, authorization, body stri
 	seal := sealTestTransport(func(string) (http.RoundTripper, error) {
 		return roundTripFunc(func(req *http.Request) (*http.Response, error) {
 			defer req.Body.Close()
-			require.NoError(t, json.NewDecoder(req.Body).Decode(&fields))
+			sent, err := io.ReadAll(req.Body)
+			require.NoError(t, err)
+			require.NotContains(t, string(sent), `"`+clientSecret+`"`, "the root secret never leaves the client")
+			require.NoError(t, json.Unmarshal(sent, &fields))
 			prefix = req.Header.Get(cachePrefixHeader)
 			return newResponse(http.StatusNoContent, ""), nil
 		}), nil
@@ -372,7 +375,6 @@ func TestSealSetsTheDerivedCacheSecret(t *testing.T) {
 	require.Equal(t, wantPrefix, gotPrefix)
 	clientSecret, _ := sealCacheScope(t, "client-secret", "Bearer test-api-key", `{"model":"test-model"}`)
 	require.NotEqual(t, clientSecret, gotSecret)
-	require.NotContains(t, string(clientSecret), "client-secret", "the root secret never leaves the client")
 }
 
 // The cache secret and the cache salt depend on the root secret alone, not on
