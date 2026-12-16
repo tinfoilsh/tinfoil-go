@@ -43,6 +43,9 @@ type RouterOptions struct {
 	// per process and that every client in the process shares; no environment
 	// variable or file is read. Applications that want a stable secret across
 	// processes or machines pass it here.
+	// The secret never leaves the client: a body carries a user_cache_secret
+	// and a cache_salt that the client derives from it alone, in place of any
+	// that the caller wrote.
 	// Use an opaque random value, not a raw user ID or API key.
 	UserCacheSecret string
 	// FetchAttestation, when set, obtains the attestation documents of the

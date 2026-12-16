@@ -24,6 +24,14 @@ import (
 	"github.com/tinfoilsh/tinfoil-go/verify/document"
 )
 
+// A root secret, and the secret and the salt that a body carries for it: the
+// client specification's vector.
+const (
+	cacheTestRoot = "test-secret"
+	cacheTestSent = "KqdnLRGE_WzkenhJak71wArWVJYxTL01IFGkqxcX3Q4"
+	cacheTestSalt = "F2pNViQ1aUPagy4IE_5pVQqz2FJKADsdYuTEsV0tFes"
+)
+
 // sentRequest is what a cache-secret transport sent over its next transport.
 type sentRequest struct {
 	req  *http.Request
@@ -64,11 +72,16 @@ func newBodyRequest(t *testing.T, method, url string, body io.Reader) *http.Requ
 	return req
 }
 
+// requireCacheSecret requires body to carry the secret want, and with
+// cacheTestSent the salt of the same root secret.
 func requireCacheSecret(t *testing.T, body, want string) {
 	t.Helper()
 	var fields map[string]any
 	require.NoError(t, json.Unmarshal([]byte(body), &fields), body)
 	require.Equal(t, want, fields[cachesecret.Field], body)
+	if want == cacheTestSent {
+		require.Equal(t, cacheTestSalt, fields[cachesecret.SaltField], body)
+	}
 }
 
 func TestCacheSecretTransportInjectsOnEachPath(t *testing.T) {
@@ -80,11 +93,11 @@ func TestCacheSecretTransportInjectsOnEachPath(t *testing.T) {
 		"/chat/completions",        // a base URL without /v1
 	} {
 		t.Run(path, func(t *testing.T) {
-			rt, sent := captureCacheSecret(t, "s1")
+			rt, sent := captureCacheSecret(t, cacheTestRoot)
 			roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example"+path, strings.NewReader(`{"model":"m"}`)))
 			require.Len(t, *sent, 1)
 			got := (*sent)[0]
-			requireCacheSecret(t, got.body, "s1")
+			requireCacheSecret(t, got.body, cacheTestSent)
 			require.Equal(t, int64(len(got.body)), got.req.ContentLength)
 			require.Equal(t, strconv.Itoa(len(got.body)), got.req.Header.Get("Content-Length"))
 		})
@@ -105,7 +118,7 @@ func TestCacheSecretTransportLeavesOtherRequestsAlone(t *testing.T) {
 		{"a path that only contains an eligible one", http.MethodPost, "/v1/chat/completions/extra", strings.NewReader(body)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rt, sent := captureCacheSecret(t, "s1")
+			rt, sent := captureCacheSecret(t, cacheTestRoot)
 			roundTrip(t, rt, newBodyRequest(t, tc.method, "https://router.example"+tc.path, tc.body))
 			require.Len(t, *sent, 1)
 			if tc.body != nil {
@@ -117,29 +130,35 @@ func TestCacheSecretTransportLeavesOtherRequestsAlone(t *testing.T) {
 	}
 }
 
-func TestCacheSecretTransportKeepsCallerOwnedValues(t *testing.T) {
-	for _, body := range []string{
-		`{"model":"m","user_cache_secret":"end-user-7"}`,
-		`{"model":"m","user_cache_secret":null}`,
-		`{"model":"m","user_cache_secret":42}`,
-		`{"model":"m","user_cache_secret":{"nested":""}}`,
-		`{"model":"m","user_cache_secret":"","user_cache_secret":""}`,
+// The body carries the secret derived from its own non-empty string, and
+// otherwise from the transport's secret, in place of whatever the caller
+// wrote.
+func TestCacheSecretTransportReplacesTheCallersValue(t *testing.T) {
+	for _, tc := range []struct{ secret, body string }{
+		{"client-level", `{"model":"m","user_cache_secret":"test-secret"}`},
+		{cacheTestRoot, `{"model":"m","seed":9007199254740993,"user_cache_secret":""}`},
+		{cacheTestRoot, `{"model":"m","user_cache_secret":null}`},
+		{cacheTestRoot, `{"model":"m","user_cache_secret":42}`},
+		{cacheTestRoot, `{"model":"m","user_cache_secret":{"nested":""}}`},
+		{cacheTestRoot, `{"model":"m","user_cache_secret":"","user_cache_secret":""}`},
+		{cacheTestRoot, `{"model":"m","cache_salt":"the caller's"}`},
 	} {
-		t.Run(body, func(t *testing.T) {
-			rt, sent := captureCacheSecret(t, "client-level")
-			roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(body)))
-			require.Equal(t, body, (*sent)[0].body, "the body is sent byte for byte")
+		t.Run(tc.body, func(t *testing.T) {
+			rt, sent := captureCacheSecret(t, tc.secret)
+			roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(tc.body)))
+			got := (*sent)[0].body
+			requireCacheSecret(t, got, cacheTestSent)
+			require.Equal(t, 1, strings.Count(got, cachesecret.Field), "one member carries it")
+			if strings.Contains(tc.body, "seed") {
+				require.Contains(t, got, `"seed":9007199254740993`, "numbers keep their digits")
+			}
 		})
 	}
-}
-
-func TestCacheSecretTransportReplacesAnEmptyString(t *testing.T) {
 	rt, sent := captureCacheSecret(t, "client-level")
-	body := `{"model":"m","seed":9007199254740993,"user_cache_secret":""}`
-	roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(body)))
-	got := (*sent)[0].body
-	requireCacheSecret(t, got, "client-level")
-	require.Contains(t, got, `"seed":9007199254740993`, "numbers keep their digits")
+	roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(`{"model":"m","user_cache_secret":"end-user-7"}`)))
+	for _, never := range []string{"client-level", "end-user-7", cacheTestSent} {
+		require.NotContains(t, (*sent)[0].body, never, "a root secret never leaves the client, and each gives its own secret")
+	}
 }
 
 func TestCacheSecretTransportPassesNonJSONBodiesThrough(t *testing.T) {
@@ -148,9 +167,8 @@ func TestCacheSecretTransportPassesNonJSONBodiesThrough(t *testing.T) {
 		`[{"model":"m"}]`,
 		`{"model":"m"}{"model":"n"}`,
 		`{"model":"m"`,
-		"{\"model\":\"\xff\"}",
 	} {
-		rt, sent := captureCacheSecret(t, "s1")
+		rt, sent := captureCacheSecret(t, cacheTestRoot)
 		roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(body)))
 		require.Equal(t, body, (*sent)[0].body)
 	}
@@ -169,10 +187,10 @@ func TestCacheSecretTransportInjectsIntoAStreamedBody(t *testing.T) {
 	require.Nil(t, req.GetBody)
 	require.Zero(t, req.ContentLength)
 
-	rt, sent := captureCacheSecret(t, "s1")
+	rt, sent := captureCacheSecret(t, cacheTestRoot)
 	roundTrip(t, rt, req)
 	got := (*sent)[0]
-	requireCacheSecret(t, got.body, "s1")
+	requireCacheSecret(t, got.body, cacheTestSent)
 	require.Contains(t, got.body, `"stream":true`)
 	require.Equal(t, int64(len(got.body)), got.req.ContentLength)
 }
@@ -195,22 +213,26 @@ func TestCacheSecretTransportReplaysTheInjectedBody(t *testing.T) {
 		require.NoError(t, err)
 		read(replay)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
-	}), "s1")
+	}), cacheTestRoot)
 	req := newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(`{"model":"m"}`))
 	roundTrip(t, rt, req)
 	require.Len(t, bodies, 2)
 	require.Equal(t, bodies[0], bodies[1])
-	requireCacheSecret(t, bodies[1], "s1")
+	requireCacheSecret(t, bodies[1], cacheTestSent)
 }
 
 func TestCacheSecretTransportEmptySecretUsesTheProcessSecret(t *testing.T) {
 	process := cachesecret.Resolve("")
 	require.NotEmpty(t, process)
-	for range 2 {
-		rt, sent := captureCacheSecret(t, "")
+	var bodies []string
+	for _, secret := range []string{"", "", process} {
+		rt, sent := captureCacheSecret(t, secret)
 		roundTrip(t, rt, newBodyRequest(t, http.MethodPost, "https://router.example/v1/responses", strings.NewReader(`{"model":"m"}`)))
-		requireCacheSecret(t, (*sent)[0].body, process)
+		bodies = append(bodies, (*sent)[0].body)
 	}
+	require.Equal(t, bodies[2], bodies[0], "the secret derived from the process secret")
+	require.Equal(t, bodies[0], bodies[1])
+	require.NotContains(t, bodies[0], process, "the process secret never leaves the client")
 }
 
 func TestCacheSecretTransportNilNextUsesTheDefaultTransport(t *testing.T) {
@@ -223,14 +245,14 @@ func TestCacheSecretTransportNilNextUsesTheDefaultTransport(t *testing.T) {
 		got = string(raw)
 		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody, Header: make(http.Header)}, nil
 	})
-	roundTrip(t, NewCacheSecretTransport(nil, "s1"), newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(`{"model":"m"}`)))
-	requireCacheSecret(t, got, "s1")
+	roundTrip(t, NewCacheSecretTransport(nil, cacheTestRoot), newBodyRequest(t, http.MethodPost, "https://router.example/v1/chat/completions", strings.NewReader(`{"model":"m"}`)))
+	requireCacheSecret(t, got, cacheTestSent)
 }
 
 func TestCacheSecretTransportClosesIdleConnections(t *testing.T) {
 	var closes int
 	next := &idleCounter{closes: &closes}
-	NewCacheSecretTransport(next, "s1").(interface{ CloseIdleConnections() }).CloseIdleConnections()
+	NewCacheSecretTransport(next, cacheTestRoot).(interface{ CloseIdleConnections() }).CloseIdleConnections()
 	require.Equal(t, 1, closes)
 }
 
@@ -320,7 +342,7 @@ func (f *fakeEHBPEnclave) enclaveClient(t *testing.T) *EnclaveHTTPClient {
 func TestCacheSecretTransportIsSealedByTheEnclaveClient(t *testing.T) {
 	f := newFakeEHBPEnclave(t)
 	client := f.enclaveClient(t)
-	client.Transport = NewCacheSecretTransport(client.Transport, "sealed-secret")
+	client.Transport = NewCacheSecretTransport(client.Transport, cacheTestRoot)
 
 	resp, err := client.Post(client.BaseURL()+"v1/chat/completions", "application/json", strings.NewReader(`{"model":"m"}`))
 	require.NoError(t, err)
@@ -331,9 +353,9 @@ func TestCacheSecretTransportIsSealedByTheEnclaveClient(t *testing.T) {
 	require.JSONEq(t, `{"ok":true}`, string(got), "the response is opened too")
 
 	require.Len(t, f.plain, 1)
-	requireCacheSecret(t, f.plain[0], "sealed-secret")
+	requireCacheSecret(t, f.plain[0], cacheTestSent)
 	require.Len(t, f.wire, 1)
-	require.NotContains(t, f.wire[0], "sealed-secret", "the body is sealed")
+	require.NotContains(t, f.wire[0], cacheTestSent, "the body is sealed")
 	require.NotContains(t, f.wire[0], "model")
 }
 
@@ -343,7 +365,7 @@ func TestCacheSecretTransportSurvivesTheEnclaveClientsReplay(t *testing.T) {
 	f := newFakeEHBPEnclave(t)
 	f.rejectFirst = 1
 	client := f.enclaveClient(t)
-	client.Transport = NewCacheSecretTransport(client.Transport, "sealed-secret")
+	client.Transport = NewCacheSecretTransport(client.Transport, cacheTestRoot)
 
 	// A body that can't be read twice by itself.
 	req := newBodyRequest(t, http.MethodPost, client.BaseURL()+"v1/responses", io.NopCloser(strings.NewReader(`{"model":"m"}`)))
@@ -354,7 +376,7 @@ func TestCacheSecretTransportSurvivesTheEnclaveClientsReplay(t *testing.T) {
 	require.Equal(t, http.StatusOK, resp.StatusCode)
 	require.Len(t, f.wire, 2, "the rejected request is replayed once")
 	require.Len(t, f.plain, 1)
-	requireCacheSecret(t, f.plain[0], "sealed-secret")
+	requireCacheSecret(t, f.plain[0], cacheTestSent)
 }
 
 // The wrapped client keeps the attested transport's origin restriction, so
@@ -362,7 +384,7 @@ func TestCacheSecretTransportSurvivesTheEnclaveClientsReplay(t *testing.T) {
 func TestCacheSecretTransportKeepsTheOriginRestriction(t *testing.T) {
 	f := newFakeEHBPEnclave(t)
 	client := f.enclaveClient(t)
-	client.Transport = NewCacheSecretTransport(client.Transport, "sealed-secret")
+	client.Transport = NewCacheSecretTransport(client.Transport, cacheTestRoot)
 	_, err := client.Post("https://elsewhere.example/v1/chat/completions", "application/json", strings.NewReader(`{"model":"m"}`))
 	require.ErrorIs(t, err, ErrConfiguration)
 	require.ErrorContains(t, err, "refusing to send request")

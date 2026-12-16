@@ -14,7 +14,6 @@ import (
 
 const (
 	floorTestSecret = "test-secret"
-	// floorTestCaller's cache salt under floorTestSecret is specCacheSalt.
 	floorTestCaller = "Bearer test-api-key"
 	// floorTestRequests is enough requests for a random pick to reach more
 	// than one replica.
@@ -49,8 +48,8 @@ func TestCachePrefixNeedsAPromptAtTheFloor(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			scope := func(body string) string {
-				salt, prefix := sealCacheScopeAt(t, tc.path, floorTestSecret, floorTestCaller, body)
-				require.JSONEq(t, `"`+specCacheSalt+`"`, string(salt), "the floor leaves the cache salt")
+				secret, prefix := sealCacheScopeAt(t, tc.path, floorTestSecret, floorTestCaller, body)
+				require.JSONEq(t, `"`+specCacheSecret+`"`, string(secret), "the floor leaves the cache secret")
 				return prefix
 			}
 			under := tc.body(strings.Repeat("x", minPrefixPromptBytes-tc.counted-1))

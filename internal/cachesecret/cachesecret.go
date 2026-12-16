@@ -1,31 +1,37 @@
 // Package cachesecret provisions the user_cache_secret that scopes the prompt
-// cache to one user, and says which requests carry it. transport.WithCacheSecret
-// adds it to their bodies, for the router and gateway clients and for
-// tinfoil.NewCacheSecretTransport.
+// cache to one user, and says which requests carry it. The router and gateway
+// clients and tinfoil.NewCacheSecretTransport set it in their bodies.
 package cachesecret
 
 import (
 	"bytes"
+	"cmp"
+	"crypto/hkdf"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
 	"sync"
+
+	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 )
 
 // user_cache_secret provisions the per-user prompt-cache secret defined by the
-// secure prompt caching contract. The router derives the request's prefix-cache
-// namespace from it: requests carrying the same secret (under the same API
-// identity) share cached prompt prefixes, requests carrying different secrets
-// cannot observe each other's cache timing.
+// secure prompt caching contract. The enclave derives the request's
+// prefix-cache namespace from it: requests carrying the same secret (under the
+// same API identity) share cached prompt prefixes, requests carrying different
+// secrets cannot observe each other's cache timing.
 //
 // Clients for Tinfoil's inference routes (router discovery and the gateway)
-// resolve it in this order; a client for an explicit enclave adds none,
-// since other enclaves don't read the field, unless its caller wraps its
-// transport with tinfoil.NewCacheSecretTransport, which resolves it the same
-// way:
+// resolve their root secret in this order; a client for an explicit enclave
+// sets none, since other enclaves don't read the field, unless its caller
+// wraps its transport with tinfoil.NewCacheSecretTransport, which resolves it
+// the same way:
 //
 //  1. a non-empty explicit per-request `user_cache_secret` field in the body,
 //  2. the client's UserCacheSecret option,
@@ -36,12 +42,24 @@ import (
 // secret lasts only as long as the process, so applications that want a
 // stable secret across processes or machines pass UserCacheSecret themselves.
 //
-// Injection happens in the transport, before the EHBP transport seals the
-// body, so the secret is only ever visible to the verified enclave.
+// The root secret never leaves the client: the body carries a secret and a
+// salt derived from it, which Scope sets before the transport seals the body,
+// so that they are only ever visible to the verified enclave.
 
-// Field is the router-only request-body field. A non-empty string scopes the
-// prompt cache to that secret.
+// Field is the request-body field. A non-empty string scopes the prompt cache
+// to that secret.
 const Field = "user_cache_secret"
+
+// SaltField is the request-body field of the cache salt, which an enclave
+// that does not read Field scopes the prompt cache by.
+const SaltField = "cache_salt"
+
+// derived maps each field that a body carries to the label that derives its
+// value from the root secret.
+var derived = map[string]string{
+	Field:     "tinfoil/client-cache-secret/v1",
+	SaltField: "tinfoil/client-cache-salt/v2",
+}
 
 // userCacheSecretPaths are the OpenAI-compatible endpoints whose bodies carry
 // the field. Matched by suffix with no /v1 prefix required, so custom base
@@ -61,6 +79,27 @@ func Resolve(explicit string) string {
 		return explicit
 	}
 	return processSecret()
+}
+
+// Scope sets the Field and SaltField members of fields, the members of a
+// request body, to the secret and the salt that the body carries, and returns
+// the root secret that they are derived from: the Field member's non-empty
+// string, and otherwise client. With neither it changes nothing.
+func Scope(fields map[string]json.RawMessage, client string) (string, error) {
+	var root string
+	json.Unmarshal(fields[Field], &root)
+	if root = cmp.Or(root, client); root == "" {
+		return "", nil
+	}
+	for field, label := range derived {
+		value, err := hkdf.Key(sha256.New, []byte(root), nil, label, sha256.Size)
+		if err != nil {
+			// Only a secret that FIPS 140-only mode refuses as too short can fail.
+			return "", errs.Configuration(fmt.Errorf("deriving the cache secret: %w", err))
+		}
+		fields[field], _ = json.Marshal(base64.RawURLEncoding.EncodeToString(value))
+	}
+	return root, nil
 }
 
 // processSecret is the 256-bit random secret, hex-encoded, that every client
