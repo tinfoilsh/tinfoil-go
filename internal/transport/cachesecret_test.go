@@ -240,7 +240,7 @@ func TestUserCacheSecretTransportInvalidUTF8(t *testing.T) {
 	require.NoError(t, err)
 	_, err = transport.RoundTrip(req)
 	require.NoError(t, err)
-	require.Equal(t, `{"cache_salt":"`+testSentSalt+`","user_cache_secret":"`+testSentSecret+`","x":"`+"\xff"+`"}`, string(got), "a value is sent byte for byte, valid UTF-8 or not")
+	require.Equal(t, `{"cache_salt":"`+testSentSalt+`","user_cache_secret":"`+testSentSecret+`","x":"`+"\xff"+`"}`, string(got), "a byte that is not valid UTF-8 is sent as it is")
 }
 
 func TestUserCacheSecretTransportAllowsTrailingWhitespace(t *testing.T) {
@@ -303,8 +303,8 @@ func TestUserCacheSecretThroughOpenAIClient(t *testing.T) {
 	_, err = oai.Chat.Completions.New(context.Background(), params,
 		option.WithJSONSet(cachesecret.Field, "end-user-7"))
 	require.NoError(t, err)
-	require.NotContains(t, []any{testSentSecret, "end-user-7"}, received[cachesecret.Field],
-		"a per-request field must be the root secret, and must not be sent")
+	require.Equal(t, "T1aAirm078YkkydDp_LNSi72nr8drxC5LmwN4TIl_YE", received[cachesecret.Field],
+		"a per-request field must be the root secret that the body's secret is derived from")
 
 	_, err = oai.Chat.Completions.New(context.Background(), params,
 		option.WithJSONSet(cachesecret.Field, ""))
