@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"runtime/debug"
 	"strings"
+	"sync"
 )
 
 const (
@@ -19,8 +20,12 @@ func SetHeader(h http.Header) {
 	h.Set(versionHeader, Version())
 }
 
+// buildVersion reads the build information once: it does not change while
+// the process runs, and every request carries the version.
+var buildVersion = sync.OnceValue(func() string { return version(debug.ReadBuildInfo()) })
+
 func Version() string {
-	return version(debug.ReadBuildInfo())
+	return buildVersion()
 }
 
 func version(info *debug.BuildInfo, ok bool) string {
