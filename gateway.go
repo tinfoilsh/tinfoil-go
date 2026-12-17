@@ -68,8 +68,8 @@ type GatewayOptions struct {
 	// immutable map safe for concurrent readers: the client picks each
 	// request's replica among the hosts it lists. With nil the gateway picks.
 	// The client asks it for a replica, which comes with its attestation,
-	// when it remembers none for a request's model and cache hints, and
-	// remembers the one that the gateway names. That request lists the
+	// when it keeps no routing rule that covers a request, and keeps the
+	// rule of the gateway's answer. That request lists the
 	// replicas of the model that the client has already verified, so that
 	// the gateway can name one of them without its attestation.
 	Catalog func() Catalog
@@ -128,8 +128,10 @@ type VerificationAttempt = gateway.VerificationAttempt
 // X-Tinfoil-Cache-Hints header: the size of its body, and keyed hashes, under
 // a key derived from the cache secret, that stand for its cache partition,
 // prompt_cache_key, tools, system message and first user message. The
-// gateway keeps requests with the same hashes on one replica, and the client
-// remembers the replica of a request by its model and hashes.
+// gateway's answers say which of the hashes route a request to which
+// replicas, and the client keeps those routing rules: it seals a request
+// that a rule covers to one of the rule's replicas without asking the
+// gateway.
 //
 // When the gateway refuses to select a replica for a request, for example
 // with 404 for a model that it does not serve or with 503 for one without a

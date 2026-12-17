@@ -26,8 +26,10 @@ const (
 	hintsHeader    = "X-Tinfoil-Cache-Hints"
 	hintsDomainTag = "tinfoil/client-cache-hints/v1"
 	hintsVersion   = "v=1"
+	// hintsSeparator stands between the header's members.
+	hintsSeparator = "; "
 	// hintsSizeMember leads the size of the body, the header's last member.
-	hintsSizeMember = "; n="
+	hintsSizeMember = hintsSeparator + "n="
 	hintsTokenBytes = 16
 	// hintsFieldBytes is how much of the tools, of the system message and of
 	// the first user message a token covers, each for itself. One more token
@@ -82,7 +84,7 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage, size int
 		mac := hmac.New(sha256.New, key)
 		mac.Write(append([]byte(name), 0))
 		mac.Write(input)
-		return "; " + name + "=" + hex.EncodeToString(mac.Sum(nil)[:hintsTokenBytes])
+		return hintsSeparator + name + "=" + hex.EncodeToString(mac.Sum(nil)[:hintsTokenBytes])
 	}
 	hints := hintsVersion + token("p", nil)
 	for _, field := range []struct {

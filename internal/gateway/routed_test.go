@@ -71,7 +71,7 @@ func newRoutedGateway(answers ...string) *routedGateway {
 	g := &routedGateway{answers: answers, stale: map[string]bool{}, broken: map[string]bool{}, verifications: map[string]int{}}
 	g.Transport = &Transport{
 		policy: sealTestPolicy,
-		ask: func(_ context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+		ask: func(_ context.Context, c caller, nonce []byte, exclude, verified []string) (selection, error) {
 			time.Sleep(g.slow)
 			g.mu.Lock()
 			defer g.mu.Unlock()
@@ -80,7 +80,7 @@ func newRoutedGateway(answers ...string) *routedGateway {
 			if nonce == nil {
 				g.attempts++
 				if g.noTimestamped {
-					return "", CatalogEntry{}, nil, errs.Network(errors.New("no timestamped document"))
+					return selection{}, errs.Network(errors.New("no timestamped document"))
 				}
 			}
 			label := g.answers[min(g.attempts, len(g.answers))-1]
@@ -89,9 +89,9 @@ func newRoutedGateway(answers ...string) *routedGateway {
 				entry = CatalogEntry{Project: g.project, Hosts: []string{label}}
 			}
 			if g.bare != nil && g.bare(label, verified) {
-				return label, entry, nil, nil
+				return selection{label: label, entry: entry, covers: allHints}, nil
 			}
-			return label, entry, []byte("document"), nil
+			return selection{label: label, entry: entry, doc: []byte("document"), covers: allHints}, nil
 		},
 		build: func(r replica) (*verifiedReplicaTransport, error) {
 			keyed := transport.WithEHBP(nil, enclave.NewForTest(r.host, func() (*verify.VerificationReport, error) {
@@ -154,8 +154,9 @@ func (g *routedGateway) request(t *testing.T, authorization, hints string) strin
 // remembered returns the replica that g remembers for a request for
 // sealTestModel with the cache hints.
 func (g *routedGateway) remembered(hints string) replica {
-	r, _ := g.memory.load(caller{model: sealTestModel, hints: hints}.key())
-	return r
+	c := caller{model: sealTestModel, hints: hints}
+	replicas, _ := g.rules.entries.load(ruleKeyOf(c.model, allHints, c.values()))
+	return replicas[0]
 }
 
 // A client remembers the replica that the gateway names for a request by the
@@ -194,31 +195,36 @@ func TestASealRedirectReplacesTheReplicaThatAClientRemembers(t *testing.T) {
 		}
 		return nil
 	}
-	require.Equal(t, "second", g.request(t, "Bearer one", "moved"))
+	require.Equal(t, "second", g.request(t, "Bearer one", "c=moved"))
 	require.Equal(t, []string{"first", "second"}, g.sent, "the request is sealed again to the replica that the gateway names")
-	require.Equal(t, "second", g.request(t, "Bearer one", "moved"))
+	require.Equal(t, "second", g.request(t, "Bearer one", "c=moved"))
 	require.Equal(t, []string{"first", "second", "second"}, g.sent, "the next request with those hints starts at the replica that they were moved to")
 	require.Len(t, g.picks, 1, "which needs no new pick")
-	require.Equal(t, "second", g.request(t, "Bearer one", "other"))
+	require.Equal(t, "second", g.request(t, "Bearer one", "c=other"))
 	require.Equal(t, []string{"first", "second", "second", "first", "second"}, g.sent, "other hints start where the gateway picks")
 }
 
-// The client remembers a bounded number of requests, and forgets the one
-// that it used least recently for a new one.
-func TestTheReplicasThatAClientRemembersAreBounded(t *testing.T) {
+// The client keeps a bounded number of rules, and gives up the one that it
+// used least recently for a new one.
+func TestTheRulesThatAClientKeepsAreBounded(t *testing.T) {
 	g := newRoutedGateway("first")
-	hints := func(i int) string { return fmt.Sprintf("conversation %d", i) }
-	for i := range maxRemembered {
-		g.request(t, "", hints(i))
+	hints := func(i int) string { return fmt.Sprintf("c=conversation %d", i) }
+	g.request(t, "", hints(0))
+	g.request(t, "", hints(1))
+	// The rules of as many other conversations as the client keeps.
+	kept := []replica{g.remembered(hints(0))}
+	for i := 2; i < maxRules; i++ {
+		c := caller{model: sealTestModel, hints: hints(i)}
+		g.rules.store(ruleKeyOf(c.model, allHints, c.values()), kept)
 	}
 	g.request(t, "", hints(0))
-	require.Len(t, g.picks, maxRemembered, "a request that is remembered asks for no replica")
-	g.request(t, "", "one more")
-	require.Len(t, g.memory.all(), maxRemembered, "a new request takes the place of another")
+	require.Len(t, g.picks, 2, "a request that a rule covers asks for no replica")
+	g.request(t, "", "c=one more")
+	require.Len(t, g.rules.entries.all(), maxRules, "a new rule takes the place of another")
 	g.request(t, "", hints(0))
-	require.Len(t, g.picks, maxRemembered+1, "the request used again was kept")
+	require.Len(t, g.picks, 3, "the rule used again was kept")
 	g.request(t, "", hints(1))
-	require.Len(t, g.picks, maxRemembered+2, "and the one used least recently forgotten")
+	require.Len(t, g.picks, 4, "and the one used least recently given up")
 }
 
 func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
@@ -232,7 +238,7 @@ func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
 		{c, []string{"bad", "worse"}, true},
 	}, g.picks, "a replica is left out once its answer to a nonce has failed too")
 	require.Equal(t, []string{"good"}, g.sent, "nothing is sent to a replica that failed verification")
-	require.Equal(t, "good", g.request(t, "Bearer one", "other"))
+	require.Equal(t, "good", g.request(t, "Bearer one", "c=other"))
 	require.Equal(t, []string{"good"}, g.listed[len(g.listed)-1], "and it is not listed as verified for another request")
 
 	never := newRoutedGateway("bad")
@@ -247,18 +253,18 @@ func TestAPickThatFailsVerificationIsLeftOutOfTheNext(t *testing.T) {
 }
 
 func TestAPickFallsBackToANonce(t *testing.T) {
-	c := caller{sealTestModel, "Bearer one", "hints"}
+	c := caller{sealTestModel, "Bearer one", "c=hints"}
 	both := []pickCall{{c, nil, true}, {c, nil, false}}
 
 	old := newRoutedGateway("first")
 	old.noTimestamped = true
-	require.Equal(t, "first", old.request(t, "Bearer one", "hints"))
+	require.Equal(t, "first", old.request(t, "Bearer one", "c=hints"))
 	require.Equal(t, both, old.picks, "a gateway without timestamped documents is asked with a nonce")
 	require.Equal(t, 1, old.verifications["first"])
 
 	g := newRoutedGateway("first")
 	g.stale["first"] = true
-	require.Equal(t, "first", g.request(t, "Bearer one", "hints"))
+	require.Equal(t, "first", g.request(t, "Bearer one", "c=hints"))
 	require.Equal(t, both, g.picks, "a replica whose timestamped document fails is asked to answer a nonce, and is not left out")
 	require.Equal(t, 1, g.verifications["first"], "the replica is verified once, by its answer to the nonce")
 }
@@ -295,21 +301,21 @@ func TestAnotherRequestIsGivenAVerifiedReplicaWithoutItsDocument(t *testing.T) {
 	}))
 	testutil.TrustInDefaultTransport(t, server.Roots())
 	g := newRoutedGateway()
-	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (selection, error) {
 		return fetchReplica(ctx, server.URL, c, nonce, exclude, verified)
 	}
 
-	require.Equal(t, "first", g.request(t, "Bearer one", "one; n=1"))
-	require.Equal(t, "first", g.request(t, "Bearer two", "another; n=2"), "the request is sealed to the replica")
+	require.Equal(t, "first", g.request(t, "Bearer one", "c=one; n=1"))
+	require.Equal(t, "first", g.request(t, "Bearer two", "c=another; n=2"), "the request is sealed to the replica")
 	mu.Lock()
 	defer mu.Unlock()
 	require.Equal(t, []string{"/replica-attestation/timestamped", "/replica-attestation/timestamped?verified=first"}, asked, "the second request lists the replica that the first one verified")
-	require.Equal(t, []string{"one; n=1", "another; n=2"}, hints, "each with its cache hints")
+	require.Equal(t, []string{"c=one; n=1", "c=another; n=2"}, hints, "each with its cache hints")
 	identity := sdkinfo.Name + " " + sdkinfo.Version()
 	require.Equal(t, []string{identity, identity}, sdk)
 	require.Equal(t, 1, documents, "the gateway sends no document for the second request")
 	require.Equal(t, 1, g.verifications["first"], "and nothing is verified for it")
-	require.Equal(t, replica{host: "first", ref: "tinfoilsh/test", model: sealTestModel}, g.remembered("another"), "the client remembers the replica for the request")
+	require.Equal(t, replica{host: "first", ref: "tinfoilsh/test", model: sealTestModel}, g.remembered("c=another"), "the client remembers the replica for the request")
 }
 
 // A gateway that picks a replica and has no timestamped document of it
@@ -333,7 +339,7 @@ func TestAReplicaNamedWithoutATimestampedDocumentIsAskedWithANonce(t *testing.T)
 	}))
 	testutil.TrustInDefaultTransport(t, server.Roots())
 	g := newRoutedGateway()
-	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (selection, error) {
 		return fetchReplica(ctx, server.URL, c, nonce, exclude, verified)
 	}
 
@@ -361,7 +367,7 @@ func TestAnAnswerWithoutADocumentThatSelectsNothingIsAskedAgain(t *testing.T) {
 		g := newRoutedGateway("first", "other")
 		require.Equal(t, "first", g.request(t, "Bearer one", ""))
 		g.bare = func(_ string, verified []string) bool { return len(verified) > 0 }
-		require.Equal(t, "other", g.request(t, "Bearer one", "another"))
+		require.Equal(t, "other", g.request(t, "Bearer one", "c=another"))
 		require.Equal(t, askedAgain, g.listed)
 		require.Equal(t, 1, g.verifications["other"], "the replica is verified from the document of the second answer")
 	})
@@ -372,7 +378,7 @@ func TestAnAnswerWithoutADocumentThatSelectsNothingIsAskedAgain(t *testing.T) {
 			g.bare = listedAsVerified
 			require.Equal(t, "first", g.request(t, "Bearer one", ""))
 			g.slow = 2 * time.Hour
-			require.Equal(t, "first", g.request(t, "Bearer one", "another"))
+			require.Equal(t, "first", g.request(t, "Bearer one", "c=another"))
 			require.Equal(t, askedAgain, g.listed, "the verification was valid when the request listed it, and no longer when the answer came")
 			require.Equal(t, 2, g.verifications["first"], "the replica is verified again from the document of the second answer")
 		})
@@ -385,10 +391,10 @@ func TestAnAnswerWithoutADocumentThatSelectsNothingIsAskedAgain(t *testing.T) {
 		g.mu.Lock()
 		g.project = "tinfoil-inference/later"
 		g.mu.Unlock()
-		require.Equal(t, "first", g.request(t, "Bearer one", "another"))
+		require.Equal(t, "first", g.request(t, "Bearer one", "c=another"))
 		require.Equal(t, askedAgain, g.listed)
 		require.Equal(t, 2, g.verifications["first"], "the replica is verified under the reference of the second answer")
-		require.Equal(t, replica{host: "first", ref: "tinfoil-inference/later", model: sealTestModel}, g.remembered("another"))
+		require.Equal(t, replica{host: "first", ref: "tinfoil-inference/later", model: sealTestModel}, g.remembered("c=another"))
 	})
 
 	t.Run("only once for a request", func(t *testing.T) {
@@ -399,7 +405,7 @@ func TestAnAnswerWithoutADocumentThatSelectsNothingIsAskedAgain(t *testing.T) {
 		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
 		require.NoError(t, err)
 		req.Header.Set(modelHeader, sealTestModel)
-		req.Header.Set(hintsHeader, "another")
+		req.Header.Set(hintsHeader, "c=another")
 		_, err = g.RoundTrip(req)
 		require.ErrorIs(t, err, errs.ErrAttestation)
 		require.Len(t, g.picks, 2+2*maxPickAttempts, "the answers without a document that follow are answers like any other, of which a request takes a bounded number")
@@ -419,9 +425,9 @@ func TestTheVerifiedListIsOrderedAndCapped(t *testing.T) {
 	}
 	g := newRoutedGateway(labels...)
 	for i, label := range labels {
-		require.Equal(t, label, g.request(t, "", fmt.Sprintf("conversation %d", i)))
+		require.Equal(t, label, g.request(t, "", fmt.Sprintf("c=conversation %d", i)))
 	}
-	require.Equal(t, "r0", g.request(t, "", "conversation 0"), "the first request's replica is used again")
+	require.Equal(t, "r0", g.request(t, "", "c=conversation 0"), "the first request's replica is used again")
 	want := []string{"r0"}
 	for i := len(labels) - 1; len(want) < maxVerifiedLabels; i-- {
 		want = append(want, labels[i])
@@ -431,7 +437,7 @@ func TestTheVerifiedListIsOrderedAndCapped(t *testing.T) {
 	g.answers, g.attempts = []string{"r1"}, 0
 	g.bare = func(_ string, verified []string) bool { return len(verified) > 0 }
 	g.mu.Unlock()
-	require.Equal(t, "r1", g.request(t, "", "another conversation"))
+	require.Equal(t, "r1", g.request(t, "", "c=another conversation"))
 	asks := len(g.listed)
 	require.Equal(t, want, g.listed[asks-2])
 	require.Nil(t, g.listed[asks-1], "a verified replica that the list had no room for is not taken without a document: the gateway is asked again")
@@ -450,7 +456,7 @@ func TestAnExcludedReplicaIsNotListedAsVerified(t *testing.T) {
 	g.project, g.broken["shared"] = "tinfoil-inference/later", true
 	g.answers, g.attempts = []string{"shared", "good"}, 0
 	g.mu.Unlock()
-	require.Equal(t, "good", g.request(t, "Bearer one", "another"))
+	require.Equal(t, "good", g.request(t, "Bearer one", "c=another"))
 	require.Equal(t, [][]string{nil, {"shared"}, {"shared"}, nil}, g.listed, "the request with a nonce lists what the one before it listed, and the one after the failure leaves the replica out")
 	require.Equal(t, []string{"shared"}, g.picks[3].exclude)
 }
@@ -458,11 +464,11 @@ func TestAnExcludedReplicaIsNotListedAsVerified(t *testing.T) {
 func TestARememberedReplicaThatNoLongerVerifiesIsReplaced(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := newRoutedGateway("first", "second")
-		require.Equal(t, "first", g.request(t, "Bearer one", "hints"))
+		require.Equal(t, "first", g.request(t, "Bearer one", "c=hints"))
 		g.mu.Lock()
 		g.broken["first"] = true
 		g.mu.Unlock()
-		require.Equal(t, "first", g.request(t, "Bearer one", "hints"), "a verification that is still valid is not made again")
+		require.Equal(t, "first", g.request(t, "Bearer one", "c=hints"), "a verification that is still valid is not made again")
 
 		time.Sleep(2 * time.Hour)
 		g.mu.Lock()
@@ -471,7 +477,7 @@ func TestARememberedReplicaThatNoLongerVerifiesIsReplaced(t *testing.T) {
 		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
 		require.NoError(t, err)
 		req.Header.Set(modelHeader, sealTestModel)
-		req.Header.Set(hintsHeader, "hints")
+		req.Header.Set(hintsHeader, "c=hints")
 		_, err = g.RoundTrip(req)
 		require.ErrorIs(t, err, errs.ErrAttestation, "neither the replica that the client remembers nor the one that the gateway names verifies")
 		tried, picks := g.verifications["first"], len(g.picks)
@@ -479,9 +485,9 @@ func TestARememberedReplicaThatNoLongerVerifiesIsReplaced(t *testing.T) {
 		g.mu.Lock()
 		g.broken["second"] = false
 		g.mu.Unlock()
-		require.Equal(t, "second", g.request(t, "Bearer one", "hints"), "a replica whose verification ran out and fails is forgotten for a new pick")
+		require.Equal(t, "second", g.request(t, "Bearer one", "c=hints"), "a replica whose verification ran out and fails is forgotten for a new pick")
 		require.Equal(t, tried, g.verifications["first"], "and is not tried again")
-		require.Equal(t, "second", g.request(t, "Bearer one", "hints"))
+		require.Equal(t, "second", g.request(t, "Bearer one", "c=hints"))
 		require.Len(t, g.picks, picks+1, "the replica that takes its place is remembered")
 	})
 }
@@ -578,33 +584,35 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 		return answer(), nil
 	})
 
-	label, entry, doc, err := fetchReplica(context.Background(), "https://gateway.example/mount", hinted, nonce, []string{"a", "b"}, nil)
+	selected, err := fetchReplica(context.Background(), "https://gateway.example/mount", hinted, nonce, []string{"a", "b"}, nil)
 	require.NoError(t, err)
+	label, entry, doc := selected.label, selected.entry, selected.doc
 	require.Equal(t, "https://gateway.example/mount/replica-attestation?nonce="+hex.EncodeToString(nonce)+"&exclude=a,b", asked.URL.String())
 	require.Equal(t, []string{"m", "Bearer key", "hints"}, []string{asked.Header.Get(modelHeader), asked.Header.Get("Authorization"), asked.Header.Get(hintsHeader)})
 	require.Equal(t, "0123456789abcdef0123456789abcdef", label)
 	require.Equal(t, CatalogEntry{Project: "tinfoil-inference/m", Hosts: []string{label}}, entry)
 	require.Equal(t, "document", string(doc))
 
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", caller{model: "m"}, nonce, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", caller{model: "m"}, nonce, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "https://gateway.example/replica-attestation?nonce="+hex.EncodeToString(nonce), asked.URL.String())
 	require.Empty(t, asked.Header.Values("Authorization"), "no credential is invented for a caller without one")
 	require.Empty(t, asked.Header.Values(hintsHeader))
 
-	label, _, doc, err = fetchReplica(context.Background(), "https://gateway.example/mount", hinted, nil, []string{"a", "b"}, nil)
+	selected, err = fetchReplica(context.Background(), "https://gateway.example/mount", hinted, nil, []string{"a", "b"}, nil)
 	require.NoError(t, err)
+	label, doc = selected.label, selected.doc
 	require.Equal(t, "https://gateway.example/mount/replica-attestation/timestamped?exclude=a,b", asked.URL.String(), "without a nonce the timestamped document is asked for")
 	require.Equal(t, []string{"m", "Bearer key", "hints"}, []string{asked.Header.Get(modelHeader), asked.Header.Get("Authorization"), asked.Header.Get(hintsHeader)})
 	require.Equal(t, []string{"0123456789abcdef0123456789abcdef", "document"}, []string{label, string(doc)})
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", caller{model: "m"}, nil, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", caller{model: "m"}, nil, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "https://gateway.example/replica-attestation/timestamped", asked.URL.String())
 
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, []string{"a"}, []string{"b", "c:8443"})
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, []string{"a"}, []string{"b", "c:8443"})
 	require.NoError(t, err)
 	require.Equal(t, "https://gateway.example/replica-attestation?nonce="+hex.EncodeToString(nonce)+"&exclude=a&verified=b,c%3A8443", asked.URL.String(), "the replicas that the client has verified are listed as the excluded ones are")
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, []string{"b"})
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, []string{"b"})
 	require.NoError(t, err)
 	require.Equal(t, "https://gateway.example/replica-attestation/timestamped?verified=b", asked.URL.String())
 	for status, without := range map[int]bool{http.StatusNoContent: true, http.StatusOK: false} {
@@ -614,8 +622,9 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 			resp.Header.Set(repoHeader, "tinfoilsh/m")
 			return resp
 		}
-		label, entry, doc, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, []string{"b"})
+		selected, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, []string{"b"})
 		require.NoError(t, err)
+		label, entry, doc = selected.label, selected.entry, selected.doc
 		require.Equal(t, CatalogEntry{Repo: "tinfoilsh/m", Hosts: []string{"b"}}, entry, "an answer without a document names the replica and what to verify it against as any other")
 		require.Equal(t, "b", label)
 		require.Equal(t, without, doc == nil, "only a 204 is an answer without a document: an empty document is one that fails verification")
@@ -633,13 +642,13 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 			change(resp)
 			return resp
 		}
-		_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
+		_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
 		require.ErrorIs(t, err, errs.ErrNetwork, name)
 	}
 	answer = func() *http.Response { return newResponse(http.StatusNotFound, "") }
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
 	require.ErrorIs(t, err, errs.ErrConfiguration, "a model that the gateway does not serve is the caller's to fix")
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce[:8], nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce[:8], nil, nil)
 	require.ErrorIs(t, err, errs.ErrConfiguration)
 
 	answer = func() *http.Response {
@@ -648,11 +657,11 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 		return resp
 	}
 	var refused *refusal
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
 	require.ErrorIs(t, err, errs.ErrNetwork)
 	require.ErrorAs(t, err, &refused, "an error answer to a request with a nonce comes with its error")
 	require.Equal(t, []string{"7", "no healthy replicas"}, []string{refused.answer.Header.Get("Retry-After"), string(refused.answer.Body)})
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
 	require.ErrorIs(t, err, errs.ErrNetwork)
 	require.ErrorAs(t, err, new(*refusal), "an error answer to a request for a timestamped document that names no replica is the gateway's refusal of the pick")
 
@@ -662,10 +671,10 @@ func TestFetchReplicaAsksTheGatewayAndReadsItsAnswer(t *testing.T) {
 		resp.Header.Set(sealHeader, "label")
 		return resp
 	}
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nil, nil, nil)
 	require.ErrorIs(t, err, errs.ErrNetwork)
 	require.False(t, errors.As(err, new(*refusal)), "one that names a replica is only a failure of that request")
-	_, _, _, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
+	_, err = fetchReplica(context.Background(), "https://gateway.example", c, nonce, nil, nil)
 	require.ErrorAs(t, err, new(*refusal), "which any error answer to a request with a nonce ends")
 }
 
@@ -696,7 +705,7 @@ func TestFetchReplicaFollowsNoRedirect(t *testing.T) {
 				resp.Header.Set(sealHeader, "label")
 				return resp, nil
 			})
-			_, _, _, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key", hints: "hints"}, kind.nonce, nil, nil)
+			_, err := fetchReplica(context.Background(), "https://gateway.example", caller{model: "m", authorization: "Bearer key", hints: "hints"}, kind.nonce, nil, nil)
 			require.ErrorIs(t, err, errs.ErrNetwork, "%s to %s", kind.asked, location)
 			require.Equal(t, []string{kind.asked}, sent, "nothing is sent to %s", location)
 		}
