@@ -202,23 +202,33 @@ func TestFetchHonorsCallerDeadline(t *testing.T) {
 	})
 }
 
-func TestFetchRejectsNonHTTPSRedirect(t *testing.T) {
+// redirectToPlaintext makes the default client, until the test ends, one
+// that allows every redirect and whose transport redirects an HTTPS request
+// to a plaintext URL, which it answers with a document. It returns the
+// schemes of the requests that the transport received.
+func redirectToPlaintext(t *testing.T) *[]string {
+	t.Helper()
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
-	var schemes []string
+	schemes := new([]string)
 	http.DefaultClient = &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
 		Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
-			schemes = append(schemes, r.URL.Scheme)
+			*schemes = append(*schemes, r.URL.Scheme)
 			if r.URL.Scheme != "https" {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("plaintext document"))}, nil
 			}
 			return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://enclave.example/redirect"}}, Body: http.NoBody}, nil
 		}),
 	}
+	return schemes
+}
+
+func TestFetchRejectsNonHTTPSRedirect(t *testing.T) {
+	schemes := redirectToPlaintext(t)
 	_, err := Document(t.Context(), "enclave.example", testNonce())
 	require.ErrorContains(t, err, "refusing redirect to non-HTTPS URL")
-	require.Equal(t, []string{"https"}, schemes)
+	require.Equal(t, []string{"https"}, *schemes)
 }
 
 func TestFetchKeepsDefaultRedirectLimit(t *testing.T) {
@@ -313,20 +323,10 @@ func TestAFetchRelayedByAGatewayKeepsTheBoundsOfARelayedFetch(t *testing.T) {
 	const gateway = "https://gateway.example"
 
 	t.Run("redirect", func(t *testing.T) {
-		var schemes []string
-		http.DefaultClient = &http.Client{
-			CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
-			Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
-				schemes = append(schemes, r.URL.Scheme)
-				if r.URL.Scheme != "https" {
-					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("plaintext document"))}, nil
-				}
-				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://gateway.example/redirect"}}, Body: http.NoBody}, nil
-			}),
-		}
+		schemes := redirectToPlaintext(t)
 		_, err := RelayedByGateway(t.Context(), gateway, "enclave.example", testNonce())
 		require.ErrorContains(t, err, "refusing redirect to non-HTTPS URL")
-		require.Equal(t, []string{"https"}, schemes)
+		require.Equal(t, []string{"https"}, *schemes)
 	})
 
 	t.Run("size", func(t *testing.T) {
@@ -364,23 +364,11 @@ func TestAFetchRelayedByAGatewayKeepsTheBoundsOfARelayedFetch(t *testing.T) {
 	})
 
 	t.Run("cookies", func(t *testing.T) {
-		var cookie string
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			cookie = r.Header.Get("Cookie")
-			_, _ = w.Write([]byte("document"))
-		}))
-		t.Cleanup(srv.Close)
-		jar, err := cookiejar.New(nil)
-		require.NoError(t, err)
-		u, err := url.Parse(srv.URL)
-		require.NoError(t, err)
-		jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "secret"}})
-		http.DefaultClient = &http.Client{Jar: jar}
-
-		body, err := RelayedByGateway(t.Context(), srv.URL, "enclave.example", testNonce())
+		target, cookie := cookieServer(t)
+		body, err := RelayedByGateway(t.Context(), target, "enclave.example", testNonce())
 		require.NoError(t, err)
 		require.Equal(t, "document", string(body))
-		require.Empty(t, cookie, "the application's cookies must not be sent")
+		require.Empty(t, *cookie, "the application's cookies must not be sent")
 	})
 }
 
@@ -395,9 +383,22 @@ func testNonce() []byte {
 // An application's cookie jar on http.DefaultClient must not add cookies to
 // an attestation or router fetch, even to a server on the jar's origin.
 func TestFetchSendsNoCookies(t *testing.T) {
-	var cookie string
+	target, cookie := cookieServer(t)
+	body, _, err := GetWithHeader(t.Context(), target+"/.well-known/tinfoil-attestation", MaxDocumentBytes, "attestation document")
+	require.NoError(t, err)
+	require.Equal(t, "document", string(body))
+	require.Empty(t, *cookie, "the application's cookies must not be sent")
+}
+
+// cookieServer starts a server that answers with a document, and makes the
+// default client, until the test ends, one whose cookie jar holds a cookie
+// for the server. It returns the server's URL and the Cookie header of the
+// request that the server received last.
+func cookieServer(t *testing.T) (string, *string) {
+	t.Helper()
+	cookie := new(string)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		cookie = r.Header.Get("Cookie")
+		*cookie = r.Header.Get("Cookie")
 		_, _ = w.Write([]byte("document"))
 	}))
 	t.Cleanup(srv.Close)
@@ -410,11 +411,7 @@ func TestFetchSendsNoCookies(t *testing.T) {
 	original := http.DefaultClient
 	t.Cleanup(func() { http.DefaultClient = original })
 	http.DefaultClient = &http.Client{Jar: jar}
-
-	body, _, err := GetWithHeader(t.Context(), srv.URL+"/.well-known/tinfoil-attestation", MaxDocumentBytes, "attestation document")
-	require.NoError(t, err)
-	require.Equal(t, "document", string(body))
-	require.Empty(t, cookie, "the application's cookies must not be sent")
+	return srv.URL, cookie
 }
 
 // A fetch reports an error status as a network error whose cause names the
