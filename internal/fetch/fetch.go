@@ -44,6 +44,20 @@ func Relayed(ctx context.Context, relayURL, host string, nonce []byte) ([]byte, 
 	return Get(ctx, target, maxAttestationBytes, "attestation document")
 }
 
+// RelayedByGateway retrieves the attestation document of host through the
+// relay route of the gateway at gatewayURL, as Relayed does through a relay
+// and under the same bounds. A gateway client sends every request to its
+// gateway, so the fetch goes over the default client's connections to it,
+// where Relayed opens one of its own.
+func RelayedByGateway(ctx context.Context, gatewayURL, host string, nonce []byte) ([]byte, error) {
+	target, err := RelayURL(gatewayURL, host, nonce)
+	if err != nil {
+		return nil, errs.Configuration(err)
+	}
+	body, _, _, err := get(ctx, target, nil, RefuseInsecureRedirects, false, false, maxAttestationBytes, "attestation document")
+	return body, err
+}
+
 // Get fetches target with the SDK's identity headers and returns at most
 // limit bytes of a successful response; what describes the response in
 // errors. It refuses a redirect to a non-HTTPS URL, stops when ctx is done or
@@ -126,9 +140,9 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	// With ownConnection, use a private connection pool. A pooled connection,
 	// possibly opened by other traffic on the shared transport, may still reach
 	// a draining replica after a cutover. A transport that is not an
-	// *http.Transport cannot be cloned and keeps its own pooling. A request to
-	// a gateway needs none: the sealed request that follows it goes over the
-	// shared pool too.
+	// *http.Transport cannot be cloned and keeps its own pooling. A gateway
+	// client's requests to its gateway need none: its sealed requests go to
+	// the gateway over the shared pool too.
 	if transport, ok := client.Transport.(*http.Transport); ok && ownConnection {
 		transport = transport.Clone()
 		defer transport.CloseIdleConnections()

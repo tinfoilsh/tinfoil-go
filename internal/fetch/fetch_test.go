@@ -303,6 +303,87 @@ func TestFetchUsesFreshConnectionAfterCutover(t *testing.T) {
 	}
 }
 
+// A fetch through a gateway's relay route goes over the default client's
+// connections and is bounded as a fetch through any relay is: it refuses a
+// redirect to a non-HTTPS URL, reads at most the size limit, stops after 30
+// seconds, and sends none of the application's cookies.
+func TestAFetchRelayedByAGatewayKeepsTheBoundsOfARelayedFetch(t *testing.T) {
+	original := http.DefaultClient
+	t.Cleanup(func() { http.DefaultClient = original })
+	const gateway = "https://gateway.example"
+
+	t.Run("redirect", func(t *testing.T) {
+		var schemes []string
+		http.DefaultClient = &http.Client{
+			CheckRedirect: func(*http.Request, []*http.Request) error { return nil },
+			Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
+				schemes = append(schemes, r.URL.Scheme)
+				if r.URL.Scheme != "https" {
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader("plaintext document"))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"http://gateway.example/redirect"}}, Body: http.NoBody}, nil
+			}),
+		}
+		_, err := RelayedByGateway(t.Context(), gateway, "enclave.example", testNonce())
+		require.ErrorContains(t, err, "refusing redirect to non-HTTPS URL")
+		require.Equal(t, []string{"https"}, schemes)
+	})
+
+	t.Run("size", func(t *testing.T) {
+		for _, size := range []int{MaxDocumentBytes, MaxDocumentBytes + 1} {
+			http.DefaultClient = &http.Client{Transport: fetchTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(strings.Repeat("x", size)))}, nil
+			})}
+			body, err := RelayedByGateway(t.Context(), gateway, "enclave.example", testNonce())
+			if size > MaxDocumentBytes {
+				require.ErrorContains(t, err, "exceeds "+strconv.Itoa(MaxDocumentBytes)+" bytes")
+				require.Nil(t, body)
+			} else {
+				require.NoError(t, err)
+				require.Len(t, body, size)
+			}
+		}
+	})
+
+	t.Run("time", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			http.DefaultClient = &http.Client{Transport: fetchTransport(func(r *http.Request) (*http.Response, error) {
+				body, writer := io.Pipe()
+				go func() {
+					<-r.Context().Done()
+					writer.CloseWithError(r.Context().Err())
+				}()
+				return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
+			})}
+			start := time.Now()
+			_, err := RelayedByGateway(t.Context(), gateway, "enclave.example", testNonce())
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			require.ErrorIs(t, err, errs.ErrNetwork, "a limit that isn't the caller's is a network error")
+			require.Equal(t, Timeout, time.Since(start))
+		})
+	})
+
+	t.Run("cookies", func(t *testing.T) {
+		var cookie string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			cookie = r.Header.Get("Cookie")
+			_, _ = w.Write([]byte("document"))
+		}))
+		t.Cleanup(srv.Close)
+		jar, err := cookiejar.New(nil)
+		require.NoError(t, err)
+		u, err := url.Parse(srv.URL)
+		require.NoError(t, err)
+		jar.SetCookies(u, []*http.Cookie{{Name: "session", Value: "secret"}})
+		http.DefaultClient = &http.Client{Jar: jar}
+
+		body, err := RelayedByGateway(t.Context(), srv.URL, "enclave.example", testNonce())
+		require.NoError(t, err)
+		require.Equal(t, "document", string(body))
+		require.Empty(t, cookie, "the application's cookies must not be sent")
+	})
+}
+
 func testNonce() []byte {
 	nonce := make([]byte, document.NonceSize)
 	for i := range nonce {

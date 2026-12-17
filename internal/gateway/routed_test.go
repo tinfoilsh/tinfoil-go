@@ -868,3 +868,35 @@ func TestAnOversizedAnswerToARequestForAReplicaIsRefused(t *testing.T) {
 	require.Equal(t, "first", g.request(t, "", "after; n=1"))
 	require.Equal(t, int32(1), gateway.connections.Load(), "the connection that carried the oversized answer serves the next request")
 }
+
+// A gateway client sends every request to its gateway over the connections
+// that the default transport holds: the request for the model list, and the
+// fetch of a replica's attestation through the gateway's relay route when
+// the client verifies the replica again, with the retry of that fetch.
+func TestAVerificationThroughTheGatewaysRelayOpensNoConnection(t *testing.T) {
+	gateway := newPickGateway(t, true, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "{}")
+	})
+	tr, err := NewTransport(Config{
+		BaseURL: gateway.URL,
+		Catalog: func() Catalog {
+			return Catalog{sealTestModel: {Repo: "tinfoilsh/test", Hosts: []string{"replica.example"}}}
+		},
+		ModelPins: map[string]ModelPin{sealTestModel: {Repo: "tinfoilsh/test"}},
+	})
+	require.NoError(t, err)
+
+	req, err := http.NewRequest(http.MethodGet, gateway.URL+"/v1/models", nil)
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	require.NoError(t, err)
+	_, err = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	require.NoError(t, err)
+
+	_, err = tr.Reverify(t.Context(), sealTestModel)
+	require.ErrorIs(t, err, errs.ErrAttestation, "the gateway relays nothing that verifies")
+	const relayed = "/.well-known/tinfoil-attestation"
+	require.Equal(t, []string{"/v1/models", relayed, relayed}, gateway.paths(), "the model list, then the replica's attestation and the retry of its fetch")
+	require.Equal(t, int32(1), gateway.connections.Load(), "all over one connection to the gateway")
+}
