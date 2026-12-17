@@ -45,7 +45,8 @@ func (m ehbpMode) newRoundTripper(v *verify.VerifiedFacts) (http.RoundTripper, e
 	if err != nil {
 		return nil, errs.Attestation(err)
 	}
-	sealing, err := ehbpclient.NewTransportWithIdentity(identity, ehbpclient.WithHTTPClient(&http.Client{Transport: m.next}))
+	next := &sealedReplay{next: m.next, limit: maxReplayableSealedBody}
+	sealing, err := ehbpclient.NewTransportWithIdentity(identity, ehbpclient.WithHTTPClient(&http.Client{Transport: next}))
 	if err != nil {
 		return nil, errs.Attestation(fmt.Errorf("failed to create EHBP transport: %w", err))
 	}
@@ -108,7 +109,7 @@ type ehbpRoundTripper struct {
 }
 
 func (t *ehbpRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.sealing.RoundTrip(req)
+	resp, err := t.sealing.RoundTrip(markReplayable(req))
 	// The enclave answers a body sealed to a key it no longer holds with a
 	// key config mismatch, which ehbpclient reports as a KeyConfigError.
 	if ehbpidentity.IsKeyConfigError(err) {
