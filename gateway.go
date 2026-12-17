@@ -128,7 +128,9 @@ type VerificationAttempt = gateway.VerificationAttempt
 // the size of its body, when that is known, and keyed hashes under a key
 // derived from the cache secret. One hash stands for the cache partition,
 // and a chat completion, completion or response request also has those of
-// its prompt_cache_key, tools, system message and first user message. The
+// its prompt_cache_key, tools, system message and first user message. A
+// request that the client sets no cache secret in keeps a caller's own
+// X-Tinfoil-Cache-Hints header in place of the client's. The
 // gateway's answers say which of the hashes route a request to which
 // replicas, and the client keeps those routing rules: it seals a request
 // that a rule covers to one of the rule's replicas without asking the
