@@ -37,14 +37,18 @@ const (
 // Authorization header and its cache hints.
 type caller struct{ model, authorization, hints string }
 
-// memoryKey is what a transport remembers a replica under: a request's model
-// and its cache hints without the size of its body, which grows with a
-// conversation.
-type memoryKey struct{ model, hints string }
-
-func (c caller) key() memoryKey {
-	hints, _, _ := strings.Cut(c.hints, hintsSizeMember)
-	return memoryKey{c.model, hints}
+// selection is a gateway's answer to a request for a replica: the replica's
+// label, the model's entry to verify the replica against, the replica's
+// attestation document, and the answer's routing rule, which is the members
+// of the cache hints that it covers and the labels of its further replicas.
+// All of it is untrusted. The document is nil when the gateway answered
+// without one.
+type selection struct {
+	label  string
+	entry  CatalogEntry
+	doc    []byte
+	covers hintSet
+	also   []string
 }
 
 // refusal is the gateway's answer, with a client or server error status, to
@@ -78,10 +82,10 @@ func (r *refusal) response(req *http.Request) *http.Response {
 }
 
 // fetchReplica asks the gateway at baseURL for a replica for c's request,
-// leaving out the replicas labelled in exclude, and returns the
-// replica's label, the repository and project to verify it against, and its
+// leaving out the replicas labelled in exclude, and returns the gateway's
+// answer, with the replica's
 // attestation document for nonce, or its timestamped document when nonce is
-// nil. All of it is untrusted. A model that the
+// nil. A model that the
 // gateway does not serve is a configuration error, and any other failure a
 // network error, except a cancelled ctx, whose error is returned as it is.
 // The request lists the replicas labelled in verified as ones that the
@@ -91,13 +95,13 @@ func (r *refusal) response(req *http.Request) *http.Response {
 // the answer, unless the answer to a request for a timestamped document
 // names a replica: the gateway picked that replica and has no such document
 // of it.
-func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, exclude, verified []string) (selection, error) {
 	if nonce != nil && len(nonce) != document.NonceSize {
-		return "", CatalogEntry{}, nil, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
+		return selection{}, errs.Configuration(fmt.Errorf("nonce must be %d bytes, got %d", document.NonceSize, len(nonce)))
 	}
 	u, err := fetch.ParseBaseURL(baseURL)
 	if err != nil {
-		return "", CatalogEntry{}, nil, errs.Configuration(err)
+		return selection{}, errs.Configuration(err)
 	}
 	var query []string
 	if nonce == nil {
@@ -130,20 +134,22 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, e
 		if status != nil && status.Code >= http.StatusBadRequest && (nonce != nil || status.Header.Get(sealHeader) == "") {
 			err = &refusal{answer: status, err: err}
 		}
-		return "", CatalogEntry{}, nil, err
+		return selection{}, err
 	}
 	// A repeated header would name more than one replica for one document.
 	if labels := answer.Values(sealHeader); len(labels) != 1 {
-		return "", CatalogEntry{}, nil, errs.Network(fmt.Errorf("gateway named %d replicas in %s", len(labels), sealHeader))
+		return selection{}, errs.Network(fmt.Errorf("gateway named %d replicas in %s", len(labels), sealHeader))
 	}
 	label := answer.Get(sealHeader)
 	if err := fetch.CheckHost(label); err != nil {
-		return "", CatalogEntry{}, nil, errs.Network(fmt.Errorf("gateway named a replica by an invalid label: %w", err))
+		return selection{}, errs.Network(fmt.Errorf("gateway named a replica by an invalid label: %w", err))
 	}
 	if code == http.StatusNoContent {
 		doc = nil
 	}
-	return label, CatalogEntry{Repo: answer.Get(repoHeader), Project: answer.Get(projectHeader), Hosts: []string{label}}, doc, nil
+	covers, also := sealRule(answer)
+	entry := CatalogEntry{Repo: answer.Get(repoHeader), Project: answer.Get(projectHeader), Hosts: []string{label}}
+	return selection{label: label, entry: entry, doc: doc, covers: covers, also: also}, nil
 }
 
 // labelList joins labels as the value of a query parameter: each encoded as a

@@ -26,8 +26,12 @@ const (
 	hintsHeader    = "X-Tinfoil-Cache-Hints"
 	hintsDomainTag = "tinfoil/client-cache-hints/v1"
 	hintsVersion   = "v=1"
+	// unknownSize stands for the size of a body that is not known.
+	unknownSize = -1
+	// hintsSeparator stands between the header's members.
+	hintsSeparator = "; "
 	// hintsSizeMember leads the size of the body, the header's last member.
-	hintsSizeMember = "; n="
+	hintsSizeMember = hintsSeparator + "n="
 	hintsTokenBytes = 16
 	// hintsFieldBytes is how much of the tools, of the system message and of
 	// the first user message a token covers, each for itself. One more token
@@ -41,7 +45,8 @@ const (
 
 // cacheHints returns the cache hints of a request to path whose body has
 // fields and size bytes, under secret, the root secret. A token is left out
-// when the body has nothing for it.
+// when the body has nothing for it, and the size when it is negative, which
+// stands for one that is not known.
 func cacheHints(secret, path string, fields map[string]json.RawMessage, size int) (string, error) {
 	key, err := hkdf.Key(sha256.New, []byte(secret), nil, hintsDomainTag, sha256.Size)
 	if err != nil {
@@ -50,6 +55,9 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage, size int
 	// Numbers stay as the body writes them, so a token does not depend on
 	// how a language prints a float.
 	value := func(name string) (v any) {
+		if len(fields[name]) == 0 {
+			return nil
+		}
 		decoder := json.NewDecoder(bytes.NewReader(fields[name]))
 		decoder.UseNumber()
 		decoder.Decode(&v)
@@ -82,7 +90,7 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage, size int
 		mac := hmac.New(sha256.New, key)
 		mac.Write(append([]byte(name), 0))
 		mac.Write(input)
-		return "; " + name + "=" + hex.EncodeToString(mac.Sum(nil)[:hintsTokenBytes])
+		return hintsSeparator + name + "=" + hex.EncodeToString(mac.Sum(nil)[:hintsTokenBytes])
 	}
 	hints := hintsVersion + token("p", nil)
 	for _, field := range []struct {
@@ -98,6 +106,9 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage, size int
 		if len(field.input) > 0 {
 			hints += token(field.name, field.input)
 		}
+	}
+	if size < 0 {
+		return hints, nil
 	}
 	return hints + hintsSizeMember + strconv.Itoa(size), nil
 }

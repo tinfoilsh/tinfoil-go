@@ -199,7 +199,7 @@ func NewTransport(c Config) (*Transport, error) {
 	if c.Catalog != nil {
 		t.catalog = func(context.Context) (Catalog, error) { return c.Catalog(), nil }
 	} else {
-		t.ask = func(ctx context.Context, who caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+		t.ask = func(ctx context.Context, who caller, nonce []byte, exclude, verified []string) (selection, error) {
 			return fetchReplica(ctx, c.BaseURL, who, nonce, exclude, verified)
 		}
 	}
@@ -213,22 +213,23 @@ func replicaChain(keyed http.RoundTripper, host, baseURL string) http.RoundTripp
 }
 
 // Transport seals each request to a verified replica of the model it names.
-// It remembers the replica of a request by the request's model and cache
-// hints, which keeps a conversation on one replica across requests.
+// It keeps the routing rules that the gateway's answers gave, each with its
+// replicas, and seals a request to a replica of the rule that covers it,
+// which keeps a conversation on one replica across requests.
 type Transport struct {
 	build func(replica) (*verifiedReplicaTransport, error)
 	// catalog reads the caller's catalog. Without one the gateway picks
-	// replicas: ask asks it for a replica for c's request and returns the
-	// replica's label, what the gateway says to verify it against and its
-	// attestation document for nonce, or its timestamped document when
-	// nonce is nil. The document is nil when the gateway answered without
-	// one, as it may for a replica labelled in verified.
+	// replicas: ask asks it for a replica for c's request and returns its
+	// answer, with the replica's attestation document for nonce, or its
+	// timestamped document when nonce is nil. The document is nil when the
+	// gateway answered without one, as it may for a replica labelled in
+	// verified.
 	catalog  func(context.Context) (Catalog, error)
-	ask      func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error)
+	ask      func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (selection, error)
 	policy   gatewayPolicy
 	secret   string
 	enclaves table[replica, *verifiedReplicaTransport]
-	memory   table[memoryKey, replica]
+	rules    rules
 }
 
 // enclave returns r's transport, which counts as a use of r. It builds the
@@ -345,14 +346,16 @@ func (t *Transport) Reverify(ctx context.Context, model string) (*verify.Verific
 
 func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (*verify.VerificationReport, error) {
 	if t.ask != nil {
-		// No request, so no credential and no cache hints: the replica that
-		// the transport remembers for the model alone.
+		// No request, so no credential and no cache hints: the replica of
+		// the rule for the requests of the model that carry none.
 		c := caller{model: model}
 		var verified *verify.VerificationReport
 		var err error
 		for range maxPickAttempts {
+			var r replica
 			var rt *verifiedReplicaTransport
-			if _, rt, err = t.candidate(ctx, c); err != nil {
+			var rule ruleKey
+			if r, rt, rule, err = t.candidate(ctx, c); err != nil {
 				// No request asked for the replica, so the gateway's
 				// refusal is no answer to one.
 				var refused *refusal
@@ -370,7 +373,7 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 			if verified, err = rt.reverify(ctx); err == nil || rt.currentVerification() != nil || ctx.Err() != nil {
 				return verified, err
 			}
-			t.memory.drop(c.key())
+			t.rules.forget(rule, r)
 		}
 		return nil, err
 	}
@@ -469,8 +472,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.prepare(req); err != nil {
 		return nil, err
 	}
+	if err := t.hintPartition(req); err != nil {
+		closeRequestBody(req)
+		return nil, err
+	}
 	c := caller{model: req.Header.Get(modelHeader), authorization: req.Header.Get("Authorization"), hints: req.Header.Get(hintsHeader)}
-	r, rt, err := t.candidate(req.Context(), c)
+	r, rt, rule, err := t.candidate(req.Context(), c)
 	if err != nil {
 		closeRequestBody(req)
 		// The gateway's refusal to pick a replica for the request is its
@@ -501,6 +508,12 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if resp.StatusCode != http.StatusPreconditionFailed || routed == "" || routed == r.host || !replayable {
 			return resp, nil
 		}
+		// A caller's catalog has no rules: the redirect is for the requests
+		// with the same value of every member.
+		covers, also := allHints, []string(nil)
+		if t.ask != nil {
+			covers, also = sealRule(resp.Header)
+		}
 		resp.Body.Close()
 		if redirects == maxSealRedirects {
 			return nil, errs.Network(fmt.Errorf("gateway kept routing away from the enclave the request was sealed to (last: %s)", routed))
@@ -509,7 +522,9 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if rt, _, err = t.verified(req.Context(), r); err != nil {
 			return nil, fmt.Errorf("following gateway route to enclave %s: %w", routed, err)
 		}
-		t.memory.put(c.key(), r, maxRemembered, false)
+		corrected := ruleKeyOf(c.model, covers, c.values())
+		t.rules.correct(rule, corrected, ruleReplicas(r, also))
+		rule = corrected
 	}
 }
 
@@ -521,51 +536,77 @@ func listsModels(req *http.Request) bool {
 	return req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, modelsPath) && (req.Body == nil || req.Body == http.NoBody)
 }
 
-// candidate returns a verified replica for c's request, and the replica's
-// transport: the replica that the transport remembers for the request when it
-// verifies, and otherwise the replica that the gateway picks, or from a
-// catalog the first of the model's hosts that verifies, which the transport
-// then remembers.
-func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verifiedReplicaTransport, error) {
+// candidate returns a verified replica for c's request, the replica's
+// transport, and the rule that the request is sent by: a replica, chosen at
+// random, of the rule that covers the request, when that replica verifies,
+// and otherwise the replica that the gateway picks, whose answer is then
+// kept under the rule that it names. A replica of a rule that does not
+// verify is removed from the rule. From a catalog it is the first of the
+// model's hosts that verifies, which the transport then keeps for requests
+// with the same cache hints.
+func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verifiedReplicaTransport, ruleKey, error) {
 	// No replica serves a request that names no model, and a gateway that is
 	// asked for one answers as for a model that it does not serve.
 	if strings.TrimSpace(c.model) == "" {
-		return replica{}, nil, errs.Configuration(errors.New("request names no model"))
+		return replica{}, nil, ruleKey{}, errs.Configuration(errors.New("request names no model"))
 	}
-	remembered, known := t.memory.load(c.key())
+	values := c.values()
 	if t.ask == nil {
 		catalog, err := t.catalog(ctx)
 		if err != nil {
-			return replica{}, nil, err
+			return replica{}, nil, ruleKey{}, err
 		}
 		hosts, r, err := t.policy.resolve(c.model, catalog)
 		if err != nil {
-			return replica{}, nil, err
+			return replica{}, nil, ruleKey{}, err
+		}
+		rule := ruleKeyOf(c.model, allHints, values)
+		var remembered replica
+		if kept, ok := t.rules.entries.load(rule); ok {
+			remembered = kept[0]
 		}
 		var rt *verifiedReplicaTransport
 		for _, r.host = range inOrder(hosts, remembered.host) {
 			if rt, _, err = t.verified(ctx, r); err == nil {
-				t.memory.put(c.key(), r, maxRemembered, false)
+				t.rules.store(rule, []replica{r})
 				break
 			}
 		}
-		return r, rt, err
+		return r, rt, rule, err
 	}
-	if known {
-		rt, _, err := t.verified(ctx, remembered)
+	for {
+		rule, replicas, ok := t.rules.find(c.model, values)
+		if !ok {
+			break
+		}
+		r := replicas[rand.IntN(len(replicas))]
+		rt, _, err := t.verified(ctx, r)
 		if err == nil {
-			return remembered, rt, nil
+			return r, rt, rule, nil
 		}
 		if ctx.Err() != nil {
-			return replica{}, nil, err
+			return replica{}, nil, ruleKey{}, err
 		}
-		t.memory.drop(c.key())
+		t.rules.forget(rule, r)
 	}
-	r, rt, err := t.picked(ctx, c)
-	if err == nil {
-		t.memory.put(c.key(), r, maxRemembered, false)
+	answer, err := t.picked(ctx, c)
+	if err != nil {
+		return replica{}, nil, ruleKey{}, err
 	}
-	return r, rt, err
+	rule := ruleKeyOf(c.model, answer.covers, values)
+	t.rules.store(rule, ruleReplicas(answer.replica, answer.also))
+	return answer.replica, answer.transport, rule, nil
+}
+
+// ruleReplicas returns the replicas of the rule of a gateway's answer: the
+// replica that the answer is of, then those that it lists in also, which are
+// replicas of the same model and are verified as the first is.
+func ruleReplicas(first replica, also []string) []replica {
+	replicas := []replica{first}
+	for _, label := range also {
+		replicas = append(replicas, replica{host: label, ref: first.ref, model: first.model})
+	}
+	return replicas
 }
 
 // picked asks the gateway for a replica for c's request and
@@ -580,7 +621,7 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 // transport holds a verification of, which the gateway can then select
 // without a document, until such an answer selects nothing: the gateway is
 // then asked again, once, and without the list from there on.
-func (t *Transport) picked(ctx context.Context, c caller) (replica, *verifiedReplicaTransport, error) {
+func (t *Transport) picked(ctx context.Context, c caller) (pickAnswer, error) {
 	var exclude []string
 	var failure error
 	list := true
@@ -593,7 +634,7 @@ func (t *Transport) picked(ctx context.Context, c caller) (replica, *verifiedRep
 		if refused := errors.As(err, new(*refusal)); !refused && (err != nil || answer.failure != nil) && ctx.Err() == nil {
 			nonce, nonceErr := document.RandomNonce()
 			if nonceErr != nil {
-				return replica{}, nil, nonceErr
+				return pickAnswer{}, nonceErr
 			}
 			answer, err = t.pick(ctx, c, nonce, exclude, verified)
 		}
@@ -601,9 +642,9 @@ func (t *Transport) picked(ctx context.Context, c caller) (replica, *verifiedRep
 			// The gateway's refusal to pick another replica does not
 			// replace the failure of the one that it picked before.
 			if failure != nil && errors.As(err, new(*refusal)) {
-				return replica{}, nil, failure
+				return pickAnswer{}, failure
 			}
-			return replica{}, nil, err
+			return pickAnswer{}, err
 		}
 		if answer.nothing {
 			list = false
@@ -612,22 +653,26 @@ func (t *Transport) picked(ctx context.Context, c caller) (replica, *verifiedRep
 		attempts++
 		if failure = answer.failure; failure != nil {
 			if ctx.Err() != nil {
-				return replica{}, nil, failure
+				return pickAnswer{}, failure
 			}
 			exclude = append(exclude, answer.replica.host)
 			continue
 		}
-		return answer.replica, answer.transport, nil
+		return answer, nil
 	}
-	return replica{}, nil, failure
+	return pickAnswer{}, failure
 }
 
-// pickAnswer is a replica that the gateway named, and why its document did
-// not verify when it did not.
+// pickAnswer is a replica that the gateway named, with the routing rule of
+// its answer, and why its document did not verify when it did not.
 type pickAnswer struct {
 	replica   replica
 	transport *verifiedReplicaTransport
-	failure   error
+	// covers and also are the answer's rule: the members of the cache hints
+	// that it covers and the labels of its further replicas.
+	covers  hintSet
+	also    []string
+	failure error
 	// nothing is an answer without a document that selects no replica.
 	nothing bool
 }
@@ -639,19 +684,22 @@ type pickAnswer struct {
 // transport holds a valid verification of it under the policy resolved for
 // the model, and nothing is fetched or verified for it.
 func (t *Transport) pick(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (pickAnswer, error) {
-	label, entry, doc, err := t.ask(ctx, c, nonce, exclude, verified)
+	selected, err := t.ask(ctx, c, nonce, exclude, verified)
 	if err != nil {
 		return pickAnswer{}, err
 	}
-	_, r, err := t.policy.resolve(c.model, Catalog{c.model: entry})
+	label, doc := selected.label, selected.doc
+	_, r, err := t.policy.resolve(c.model, Catalog{c.model: selected.entry})
 	if err != nil {
 		return pickAnswer{}, err
 	}
 	r.host = label
+	answer := pickAnswer{replica: r, covers: selected.covers, also: selected.also}
 	if doc == nil && len(verified) > 0 {
 		if slices.Contains(verified, label) {
 			if rt, kept := t.enclaves.load(r); kept && rt.currentVerification() != nil {
-				return pickAnswer{replica: r, transport: rt}, nil
+				answer.transport = rt
+				return answer, nil
 			}
 		}
 		return pickAnswer{nothing: true}, nil
@@ -660,7 +708,7 @@ func (t *Transport) pick(ctx context.Context, c caller, nonce []byte, exclude, v
 	if err != nil {
 		return pickAnswer{}, err
 	}
-	answer := pickAnswer{replica: r, transport: rt}
+	answer.transport = rt
 	// A replica that another caller's requests verified needs no more.
 	if rt.currentVerification() != nil {
 		return answer, nil
@@ -823,6 +871,30 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 	}
 	h.Set(hintsHeader, hints)
 	return json.Marshal(fields)
+}
+
+// hintPartition sets the cache hints of a request for a model that has
+// none: the partition of the client's secret and the size of the body, when
+// that is known. The gateway then routes the request with this client's
+// others of the kind, and apart from those of another secret. Nothing is
+// set in the body. A caller's own hints are kept.
+func (t *Transport) hintPartition(req *http.Request) error {
+	if t.secret == "" || req.Header.Get(modelHeader) == "" || req.Header.Get(hintsHeader) != "" {
+		return nil
+	}
+	size := int(req.ContentLength)
+	switch {
+	case req.Body == nil || req.Body == http.NoBody:
+		size = 0
+	case size <= 0:
+		size = unknownSize
+	}
+	hints, err := cacheHints(t.secret, "", nil, size)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(hintsHeader, hints)
+	return nil
 }
 
 func closeIdleConnections(rt http.RoundTripper) {
