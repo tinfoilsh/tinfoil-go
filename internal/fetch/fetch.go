@@ -123,10 +123,12 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	if client.Transport == nil {
 		client.Transport = http.DefaultTransport
 	}
-	// Use a private connection pool. A pooled connection, possibly opened by
-	// other traffic on the shared transport, may still reach a draining replica
-	// after a cutover. A transport that is not an *http.Transport cannot be
-	// cloned and keeps its own pooling.
+	// With ownConnection, use a private connection pool. A pooled connection,
+	// possibly opened by other traffic on the shared transport, may still reach
+	// a draining replica after a cutover. A transport that is not an
+	// *http.Transport cannot be cloned and keeps its own pooling. A request to
+	// a gateway needs none: the sealed request that follows it goes over the
+	// shared pool too.
 	if transport, ok := client.Transport.(*http.Transport); ok && ownConnection {
 		transport = transport.Clone()
 		defer transport.CloseIdleConnections()
