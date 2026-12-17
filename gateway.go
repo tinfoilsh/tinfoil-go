@@ -123,11 +123,12 @@ type VerificationAttempt = gateway.VerificationAttempt
 // that the client routed on. A request that names no model is refused with
 // ErrConfiguration before the gateway is asked for a replica.
 //
-// Every request tells the gateway the client's name and version. A chat
-// completion, completion or response request also carries cache hints in the
-// X-Tinfoil-Cache-Hints header: the size of its body, and keyed hashes, under
-// a key derived from the cache secret, that stand for its cache partition,
-// prompt_cache_key, tools, system message and first user message. The
+// Every request tells the gateway the client's name and version. A request
+// for a model also carries cache hints in the X-Tinfoil-Cache-Hints header:
+// the size of its body, when that is known, and keyed hashes under a key
+// derived from the cache secret. One hash stands for the cache partition,
+// and a chat completion, completion or response request also has those of
+// its prompt_cache_key, tools, system message and first user message. The
 // gateway's answers say which of the hashes route a request to which
 // replicas, and the client keeps those routing rules: it seals a request
 // that a rule covers to one of the rule's replicas without asking the

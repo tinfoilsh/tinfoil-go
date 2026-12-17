@@ -472,6 +472,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if err := t.prepare(req); err != nil {
 		return nil, err
 	}
+	if err := t.hintPartition(req); err != nil {
+		closeRequestBody(req)
+		return nil, err
+	}
 	c := caller{model: req.Header.Get(modelHeader), authorization: req.Header.Get("Authorization"), hints: req.Header.Get(hintsHeader)}
 	r, rt, rule, err := t.candidate(req.Context(), c)
 	if err != nil {
@@ -867,6 +871,30 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 	}
 	h.Set(hintsHeader, hints)
 	return json.Marshal(fields)
+}
+
+// hintPartition sets the cache hints of a request for a model that has
+// none: the partition of the client's secret and the size of the body, when
+// that is known. The gateway then routes the request with this client's
+// others of the kind, and apart from those of another secret. Nothing is
+// set in the body. A caller's own hints are kept.
+func (t *Transport) hintPartition(req *http.Request) error {
+	if t.secret == "" || req.Header.Get(modelHeader) == "" || req.Header.Get(hintsHeader) != "" {
+		return nil
+	}
+	size := int(req.ContentLength)
+	switch {
+	case req.Body == nil || req.Body == http.NoBody:
+		size = 0
+	case size <= 0:
+		size = unknownSize
+	}
+	hints, err := cacheHints(t.secret, "", nil, size)
+	if err != nil {
+		return err
+	}
+	req.Header.Set(hintsHeader, hints)
+	return nil
 }
 
 func closeIdleConnections(rt http.RoundTripper) {

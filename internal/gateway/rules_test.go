@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -504,6 +506,74 @@ func TestACatalogHasNoRules(t *testing.T) {
 	require.Equal(t, "rb", g.get(t, tr, hinted("p=1", "t=2", "s=3", "u=4", "c=5")))
 	require.Equal(t, map[string][]string{"ptskuc(1,2,3,-,4,5)": {"rb"}}, held(tr))
 	require.Zero(t, g.asked())
+}
+
+// Every sealed request for a model carries cache hints, and so does the
+// request for a replica before it. A request that the client sets no cache
+// secret in has the partition of the client's secret and the size of its
+// body, when that is known, and nothing is set in its body. A caller's own
+// hints on such a request are kept.
+func TestEveryRequestForAModelCarriesCacheHints(t *testing.T) {
+	g := newRulesGateway(t)
+	g.answers(func(string) http.Header { return names("ra", "") }, nil)
+	tr := g.client()
+	tr.secret = hintsTestSecret
+	partition := tokensOf(t, "/v1/chat/completions", specCacheBody)["p"]
+	const embedding = `{"model":"` + sealTestModel + `","input":"hello"}`
+	var upload bytes.Buffer
+	form := multipart.NewWriter(&upload)
+	require.NoError(t, form.WriteField("model", sealTestModel))
+	require.NoError(t, form.Close())
+
+	for name, tc := range map[string]struct {
+		method, path, contentType string
+		body                      io.Reader
+		explicit, own             string
+		size                      int
+		opened                    string
+	}{
+		"JSON on an endpoint without a cache secret": {method: http.MethodPost, path: "/v1/embeddings", contentType: "application/json", body: strings.NewReader(embedding), size: len(embedding), opened: embedding},
+		"an upload that the client reads":            {method: http.MethodPost, path: "/v1/audio/transcriptions", contentType: form.FormDataContentType(), body: bytes.NewReader(upload.Bytes()), size: upload.Len(), opened: upload.String()},
+		"an upload that the caller streams":          {method: http.MethodPost, path: "/v1/audio/transcriptions", contentType: form.FormDataContentType(), body: bytes.NewReader(upload.Bytes()), explicit: sealTestModel, size: upload.Len(), opened: upload.String()},
+		"a stream of unknown length":                 {method: http.MethodPost, path: "/v1/audio/transcriptions", contentType: form.FormDataContentType(), body: io.MultiReader(bytes.NewReader(upload.Bytes())), explicit: sealTestModel, size: unknownSize, opened: upload.String()},
+		"a body that the client does not read":       {method: http.MethodPost, path: "/v1/audio/speech", contentType: "application/octet-stream", body: strings.NewReader("sound"), explicit: sealTestModel, size: len("sound"), opened: "sound"},
+		"a request without a body":                   {method: http.MethodGet, path: "/v1/files", explicit: sealTestModel},
+		"a caller's own hints":                       {method: http.MethodGet, path: "/v1/files", explicit: sealTestModel, own: hinted("p=mine", "n=7")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req, err := http.NewRequest(tc.method, g.URL+tc.path, tc.body)
+			require.NoError(t, err)
+			if tc.contentType != "" {
+				req.Header.Set("Content-Type", tc.contentType)
+			}
+			if tc.explicit != "" {
+				req.Header.Set(modelHeader, tc.explicit)
+			}
+			want := hinted("p=" + partition)
+			if tc.size != unknownSize {
+				want += hintsSizeMember + strconv.Itoa(tc.size)
+			}
+			if tc.own != "" {
+				req.Header.Set(hintsHeader, tc.own)
+				want = tc.own
+			}
+			g.mu.Lock()
+			picks, sealed, opened := len(g.picks), len(g.hinted), len(g.opened)
+			g.mu.Unlock()
+			_, err = g.send(tr, req)
+			require.NoError(t, err)
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			require.Equal(t, []string{want}, g.hinted[sealed:], "the sealed request")
+			if len(g.picks) > picks {
+				require.Equal(t, []string{want}, g.picks[picks:], "the request for a replica before it")
+			}
+			if tc.opened != "" {
+				require.Equal(t, []string{tc.opened}, g.opened[opened:], "the body is the caller's")
+			}
+		})
+	}
+	require.Positive(t, g.asked())
 }
 
 // Requests of every kind at once, while the gateway moves some of them, are

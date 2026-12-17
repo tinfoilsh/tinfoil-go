@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -136,5 +137,6 @@ func TestCacheHintsOfEachEndpoint(t *testing.T) {
 			}
 		})
 	}
-	require.Empty(t, hintsOf(t, "/v1/embeddings", `{"model":"test-model","input":"hello"}`), "an endpoint that carries no cache secret has no cache hints")
+	const embedded = `{"model":"test-model","input":"hello"}`
+	require.Equal(t, "v=1; p="+spec["p"]+"; n="+strconv.Itoa(len(embedded)), hintsOf(t, "/v1/embeddings", embedded), "an endpoint that carries no cache secret has the partition and the size alone")
 }
