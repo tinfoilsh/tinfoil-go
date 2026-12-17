@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -94,7 +95,12 @@ func TestASealedRequestCanBeSentAgainByTheHTTPTransport(t *testing.T) {
 		return http.DefaultTransport.RoundTrip(replay)
 	})
 
-	resp, err := sealingTo(t, k, next).RoundTrip(newRequest(t, http.MethodPost, k.URL+"/v1/chat/completions", strings.NewReader(plain)))
+	// What a caller, or a layer that rewrote the body, may have left on the
+	// request about the framing of the body before it was sealed.
+	req := newRequest(t, http.MethodPost, k.URL+"/v1/chat/completions", strings.NewReader(plain))
+	req.Header.Set("Content-Length", strconv.Itoa(len(plain)))
+	req.TransferEncoding = []string{"chunked"}
+	resp, err := sealingTo(t, k, next).RoundTrip(req)
 	require.NoError(t, err)
 	answer, err := io.ReadAll(resp.Body)
 	resp.Body.Close()
@@ -103,6 +109,8 @@ func TestASealedRequestCanBeSentAgainByTheHTTPTransport(t *testing.T) {
 
 	require.Equal(t, int64(len(first)), sent.ContentLength, "the sealed request declares its length")
 	require.Empty(t, sent.Header.Values("Transfer-Encoding"), "and no transfer encoding with it")
+	require.Empty(t, sent.TransferEncoding)
+	require.Empty(t, sent.Header.Values("Content-Length"), "nor the length of the body before it was sealed")
 	require.Equal(t, first, again, "the same sealed bytes")
 	require.NotContains(t, string(first), "hello", "the body is sealed")
 	require.Equal(t, []string{plain, plain}, k.opened, "the enclave opens both attempts to the caller's body")

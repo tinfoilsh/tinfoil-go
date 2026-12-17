@@ -85,8 +85,11 @@ func (t *sealedReplay) RoundTrip(req *http.Request) (*http.Response, error) {
 	out.GetBody = func() (io.ReadCloser, error) {
 		return io.NopCloser(bytes.NewReader(sealed)), nil
 	}
-	// A request declares its length or its transfer encoding, not both.
+	// A request declares its length or its transfer encoding, not both, and
+	// the length that it declares is that of the sealed body.
+	out.TransferEncoding = nil
 	out.Header.Del("Transfer-Encoding")
+	out.Header.Del("Content-Length")
 	return next.RoundTrip(out)
 }
 
