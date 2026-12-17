@@ -44,6 +44,20 @@ func Relayed(ctx context.Context, relayURL, host string, nonce []byte) ([]byte, 
 	return Get(ctx, target, maxAttestationBytes, "attestation document")
 }
 
+// RelayedByGateway retrieves the attestation document of host through the
+// relay route of the gateway at gatewayURL, as Relayed does through a relay
+// and under the same bounds. A gateway client sends every request to its
+// gateway, so the fetch goes over the default client's connections to it,
+// where Relayed opens one of its own.
+func RelayedByGateway(ctx context.Context, gatewayURL, host string, nonce []byte) ([]byte, error) {
+	target, err := RelayURL(gatewayURL, host, nonce)
+	if err != nil {
+		return nil, errs.Configuration(err)
+	}
+	body, _, _, err := get(ctx, target, nil, RefuseInsecureRedirects, false, false, maxAttestationBytes, "attestation document")
+	return body, err
+}
+
 // Get fetches target with the SDK's identity headers and returns at most
 // limit bytes of a successful response; what describes the response in
 // errors. It refuses a redirect to a non-HTTPS URL, stops when ctx is done or
@@ -59,7 +73,7 @@ func Get(ctx context.Context, target string, limit int, what string) ([]byte, er
 // GetWithHeader fetches target as Get does, and also returns the headers of a
 // successful response.
 func GetWithHeader(ctx context.Context, target string, limit int, what string) ([]byte, http.Header, error) {
-	body, header, _, err := get(ctx, target, nil, RefuseInsecureRedirects, false, limit, what)
+	body, header, _, err := get(ctx, target, nil, RefuseInsecureRedirects, false, true, limit, what)
 	return body, header, err
 }
 
@@ -84,17 +98,22 @@ func (e *StatusError) Error() string {
 // code of a successful response. Those may carry a credential,
 // so it follows no redirect: one is a network error, and nothing is sent to
 // its target. The StatusError of a client or server error keeps the
-// response's headers and its body, of at most limit bytes.
+// response's headers and its body, of at most limit bytes. It is a request
+// to a gateway, which the application's other requests reach over the
+// default client's connections, so it goes over those and opens none of its
+// own.
 func GetWithRequestHeader(ctx context.Context, target string, request http.Header, limit int, what string) ([]byte, http.Header, int, error) {
-	return get(ctx, target, request, refuseRedirects, true, limit, what)
+	return get(ctx, target, request, refuseRedirects, true, false, limit, what)
 }
 
 // get fetches target with the fields of request added to the request's
 // headers, and follows the redirects that checkRedirect accepts. It returns
 // the body, the headers and the status code of a successful response. With
 // keepErrorAnswer, the StatusError of a client or server error keeps the
-// response's headers and body.
-func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, keepErrorAnswer bool, limit int, what string) ([]byte, http.Header, int, error) {
+// response's headers and body. With ownConnection, the request goes over a
+// connection that is opened for it, and otherwise over the connections that
+// the default client keeps.
+func get(ctx context.Context, target string, request http.Header, checkRedirect func(*http.Request, []*http.Request) error, keepErrorAnswer, ownConnection bool, limit int, what string) ([]byte, http.Header, int, error) {
 	fetchCtx, cancel := context.WithTimeout(ctx, attestationFetchTimeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, target, nil)
@@ -118,11 +137,13 @@ func get(ctx context.Context, target string, request http.Header, checkRedirect 
 	if client.Transport == nil {
 		client.Transport = http.DefaultTransport
 	}
-	// Use a private connection pool. A pooled connection, possibly opened by
-	// other traffic on the shared transport, may still reach a draining replica
-	// after a cutover. A transport that is not an *http.Transport cannot be
-	// cloned and keeps its own pooling.
-	if transport, ok := client.Transport.(*http.Transport); ok {
+	// With ownConnection, use a private connection pool. A pooled connection,
+	// possibly opened by other traffic on the shared transport, may still reach
+	// a draining replica after a cutover. A transport that is not an
+	// *http.Transport cannot be cloned and keeps its own pooling. A gateway
+	// client's requests to its gateway need none: its sealed requests go to
+	// the gateway over the shared pool too.
+	if transport, ok := client.Transport.(*http.Transport); ok && ownConnection {
 		transport = transport.Clone()
 		defer transport.CloseIdleConnections()
 		client.Transport = transport
