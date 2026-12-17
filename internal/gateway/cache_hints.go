@@ -55,6 +55,9 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage, size int
 	// Numbers stay as the body writes them, so a token does not depend on
 	// how a language prints a float.
 	value := func(name string) (v any) {
+		if len(fields[name]) == 0 {
+			return nil
+		}
 		decoder := json.NewDecoder(bytes.NewReader(fields[name]))
 		decoder.UseNumber()
 		decoder.Decode(&v)
