@@ -130,12 +130,14 @@ type gatewayAnswer struct {
 }
 
 // The answers of a gateway that refuses to select a replica: for a model that
-// it does not serve, and for one without a healthy replica. A gateway
-// without timestamped documents answers the request for one otherwise.
+// it does not serve, and for one without a healthy replica. A gateway that
+// selects a replica names it: with a document that does not verify, or
+// without the timestamped document that it does not have.
 var (
 	unknownModel  = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": jsonType, "X-Request-Id": "selection"}, `{"error":{"message":"unknown model","type":"invalid_request_error"}}`}
 	noReplica     = gatewayAnswer{http.StatusServiceUnavailable, map[string]string{"Content-Type": jsonType, "Retry-After": "7"}, `{"error":{"message":"no healthy replicas","type":"server_error"}}`}
-	noTimestamped = gatewayAnswer{http.StatusNotFound, map[string]string{"Content-Type": "text/plain"}, "no timestamped document"}
+	unverifiable  = gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+	noTimestamped = gatewayAnswer{http.StatusBadGateway, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "no timestamped document"}
 )
 
 // refusingGateway is a fake gateway that selects no replica. It answers the
@@ -175,20 +177,24 @@ func (g *refusingGateway) requests() []string {
 	return slices.Clone(g.received)
 }
 
-// selection is what a refusingGateway receives from a client that asks it for
-// a replica and sends nothing else.
-var selection = []string{"GET /replica-attestation/timestamped", "GET /replica-attestation"}
+// What a refusingGateway receives from a client that asks it for a replica
+// and sends nothing else: the request that a refusal of the pick ends, and
+// the two of a selection that goes on to a nonce.
+var (
+	refusedPick = []string{"GET /replica-attestation/timestamped"}
+	selection   = []string{"GET /replica-attestation/timestamped", "GET /replica-attestation"}
+)
 
 // A gateway that refuses to select a replica for a request has answered the
-// request: the client returns its answer to the request with a nonce as the
-// request's response, and verifies and seals nothing.
+// request: its error answer names no replica, and the client returns it as
+// the request's response, asks nothing more, and verifies and seals nothing.
 func TestAGatewaysRefusalToSelectAReplicaIsTheRequestsResponse(t *testing.T) {
 	for name, refusal := range map[string]gatewayAnswer{
 		"a model that the gateway does not serve": unknownModel,
 		"a model without a healthy replica":       noReplica,
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRefusingGateway(t, noTimestamped, refusal)
+			g := newRefusingGateway(t, refusal, unverifiable)
 			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
 			require.NoError(t, err)
 			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
@@ -198,30 +204,41 @@ func TestAGatewaysRefusalToSelectAReplicaIsTheRequestsResponse(t *testing.T) {
 			require.NoError(t, resp.Body.Close())
 			require.Equal(t, refusal.status, resp.StatusCode)
 			require.Equal(t, fmt.Sprintf("%d %s", refusal.status, http.StatusText(refusal.status)), resp.Status)
-			require.Equal(t, refusal.body, string(body), "the answer to the request with a nonce, not to the one for a timestamped document")
+			require.Equal(t, refusal.body, string(body))
 			for name, value := range refusal.header {
 				require.Equal(t, value, resp.Header.Get(name), name)
 			}
-			require.Equal(t, selection, g.requests(), "nothing is sealed or sent on")
+			require.Equal(t, refusedPick, g.requests(), "the refusal is final: one request, and nothing sealed or sent on")
 			require.Empty(t, gw.Replicas(), "nothing is verified")
 		})
 	}
 }
 
-// A timestamped document that fails verification does not give its replica
-// up: the client asks with a nonce before it does, and the gateway's refusal
-// of that request is the request's response.
-func TestAGatewaysRefusalAfterATimestampedDocumentThatFailsIsTheResponse(t *testing.T) {
-	stale := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
-	g := newRefusingGateway(t, stale, noReplica)
-	gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
-	require.NoError(t, err)
-	resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
-	require.NoError(t, err)
-	require.NoError(t, resp.Body.Close())
-	require.Equal(t, noReplica.status, resp.StatusCode)
-	require.Equal(t, noReplica.header["Retry-After"], resp.Header.Get("Retry-After"))
-	require.Equal(t, selection, g.requests())
+// A gateway that selected a replica has not refused the pick: when the
+// replica's timestamped document fails verification, or the gateway names the
+// replica in an error answer because it has no such document, the client asks
+// with a nonce, and the gateway's refusal of that request is the request's
+// response.
+func TestAGatewaysRefusalOfTheRequestWithANonceIsTheResponse(t *testing.T) {
+	for name, timestamped := range map[string]gatewayAnswer{
+		"a timestamped document that fails verification": unverifiable,
+		"a replica without a timestamped document":       noTimestamped,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRefusingGateway(t, timestamped, noReplica)
+			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
+			require.NoError(t, err)
+			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
+			require.NoError(t, err)
+			body, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			require.Equal(t, noReplica.status, resp.StatusCode)
+			require.Equal(t, noReplica.body, string(body), "the answer to the request with a nonce, not to the one for a timestamped document")
+			require.Equal(t, noReplica.header["Retry-After"], resp.Header.Get("Retry-After"))
+			require.Equal(t, selection, g.requests())
+		})
+	}
 }
 
 // Through an OpenAIClient the gateway's refusal is the library's API error,
@@ -232,7 +249,7 @@ func TestAGatewaysRefusalIsAnAPIErrorThroughAnOpenAIClient(t *testing.T) {
 		"a model without a healthy replica":       noReplica,
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRefusingGateway(t, noTimestamped, refusal)
+			g := newRefusingGateway(t, refusal, unverifiable)
 			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
 			require.NoError(t, err)
 			client, err := NewOpenAIClient(gw, option.WithMaxRetries(0))
@@ -250,7 +267,7 @@ func TestAGatewaysRefusalIsAnAPIErrorThroughAnOpenAIClient(t *testing.T) {
 			for _, category := range []error{ErrConfiguration, ErrNetwork, ErrAttestation} {
 				require.NotErrorIs(t, err, category)
 			}
-			require.Equal(t, selection, g.requests())
+			require.Equal(t, refusedPick, g.requests())
 		})
 	}
 }
@@ -268,7 +285,7 @@ func TestAGatewaysRefusalOfAVerificationIsAnError(t *testing.T) {
 		{"a model without a healthy replica", noReplica, ErrNetwork},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			g := newRefusingGateway(t, noTimestamped, tc.refusal)
+			g := newRefusingGateway(t, tc.refusal, unverifiable)
 			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
 			require.NoError(t, err)
 			_, err = gw.EnsureVerified(t.Context(), "m")
@@ -290,13 +307,13 @@ func TestAGatewaysRedirectOfASelectionIsANetworkError(t *testing.T) {
 		"a status that redirects nowhere": {http.StatusNotModified, map[string]string{"Content-Type": jsonType}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g := newRefusingGateway(t, noTimestamped, redirect)
+			g := newRefusingGateway(t, redirect, redirect)
 			gw, err := NewGatewayHTTPClient(&GatewayOptions{URL: g.URL})
 			require.NoError(t, err)
 			resp, err := gw.Post(g.URL+"/v1/chat/completions", jsonType, strings.NewReader(`{"model":"m","messages":[]}`))
 			testutil.RequireCategory(t, err, ErrNetwork)
 			require.Nil(t, resp)
-			require.Equal(t, selection, g.requests(), "nothing is sent on, or to the redirect's target")
+			require.Equal(t, selection, g.requests(), "a redirect is no refusal of the pick, so both requests are made, and nothing is sent on or to the redirect's target")
 		})
 	}
 }
@@ -310,9 +327,11 @@ func TestAGatewaysRefusalDoesNotReplaceAReplicasFailure(t *testing.T) {
 		name     string
 		later    gatewayAnswer
 		category error
+		// excluded is the exclude parameter of each request to the gateway.
+		excluded []string
 	}{
-		{"a refusal to select another replica", noReplica, ErrAttestation},
-		{"a redirect of the next selection", gatewayAnswer{http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""}, ErrNetwork},
+		{"a refusal to select another replica", noReplica, ErrAttestation, []string{"", "", "replica"}},
+		{"a redirect of the next selection", gatewayAnswer{http.StatusFound, map[string]string{"Location": "/elsewhere"}, ""}, ErrNetwork, []string{"", "", "replica", "replica"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var mu sync.Mutex
@@ -322,7 +341,7 @@ func TestAGatewaysRefusalDoesNotReplaceAReplicasFailure(t *testing.T) {
 				mu.Lock()
 				excluded = append(excluded, exclude)
 				mu.Unlock()
-				answer := gatewayAnswer{http.StatusOK, map[string]string{"X-Tinfoil-Seal": "replica", "X-Tinfoil-Project": "tinfoil-inference/m"}, "not an attestation document"}
+				answer := unverifiable
 				if exclude != "" {
 					answer = tc.later
 				}
@@ -340,7 +359,7 @@ func TestAGatewaysRefusalDoesNotReplaceAReplicasFailure(t *testing.T) {
 			testutil.RequireCategory(t, err, tc.category)
 			require.Nil(t, resp)
 			mu.Lock()
-			require.Equal(t, []string{"", "", "replica", "replica"}, excluded, "the gateway is asked again once the replica that failed is left out")
+			require.Equal(t, tc.excluded, excluded, "the gateway is asked again once the replica that failed is left out")
 			mu.Unlock()
 
 			_, err = gw.EnsureVerified(t.Context(), "m")
