@@ -3,14 +3,18 @@ package gateway
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,6 +23,7 @@ import (
 
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
+	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
 	"github.com/tinfoilsh/tinfoil-go/internal/sdkinfo"
 	"github.com/tinfoilsh/tinfoil-go/internal/testutil"
 	"github.com/tinfoilsh/tinfoil-go/internal/transport"
@@ -701,4 +706,165 @@ func TestFetchReplicaFollowsNoRedirect(t *testing.T) {
 			require.Equal(t, []string{kind.asked}, sent, "nothing is sent to %s", location)
 		}
 	}
+}
+
+// pickGateway is an HTTPS gateway that answers requests for a replica, and
+// counts the connections that it accepts and the paths that it is asked for.
+type pickGateway struct {
+	*httptest.Server
+	connections atomic.Int32
+
+	mu    sync.Mutex
+	asked []string
+}
+
+// newPickGateway starts a gateway that answers with answer, over HTTP/2 when
+// http2 is set, and that the default transport trusts until the test ends.
+// Every httptest server presents the same certificate, so the default
+// transport then trusts each of them.
+func newPickGateway(t *testing.T, http2 bool, answer http.HandlerFunc) *pickGateway {
+	t.Helper()
+	p := &pickGateway{}
+	p.Server = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.mu.Lock()
+		p.asked = append(p.asked, r.URL.Path)
+		p.mu.Unlock()
+		answer(w, r)
+	}))
+	p.EnableHTTP2 = http2
+	p.Config.ConnState = func(_ net.Conn, state http.ConnState) {
+		if state == http.StateNew {
+			p.connections.Add(1)
+		}
+	}
+	p.StartTLS()
+	t.Cleanup(p.Close)
+	roots := x509.NewCertPool()
+	roots.AddCert(p.Certificate())
+	testutil.TrustInDefaultTransport(t, roots)
+	return p
+}
+
+// client returns a client that asks p for its replicas.
+func (p *pickGateway) client() *routedGateway {
+	g := newRoutedGateway()
+	g.ask = func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+		return fetchReplica(ctx, p.URL, c, nonce, exclude, verified)
+	}
+	return g
+}
+
+// paths returns the paths that p was asked for, in order.
+func (p *pickGateway) paths() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.asked)
+}
+
+// A request for a replica goes over a connection to the gateway that the
+// default transport holds, as a client's sealed requests do, and opens none
+// of its own.
+func TestARequestForAReplicaOpensNoConnectionOfItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		protocol string
+		http2    bool
+	}{{"HTTP/1.1", false}, {"HTTP/2.0", true}} {
+		t.Run(tc.protocol, func(t *testing.T) {
+			gateway := newPickGateway(t, tc.http2, func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set(sealHeader, "first")
+				w.Header().Set(repoHeader, "tinfoilsh/test")
+				_, _ = io.WriteString(w, r.Proto)
+			})
+			g := gateway.client()
+
+			// A request over the default transport, which is what carries a
+			// client's sealed requests to the gateway.
+			resp, err := http.Get(gateway.URL + "/v1/models")
+			require.NoError(t, err)
+			protocol, err := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			require.NoError(t, err)
+			require.Equal(t, tc.protocol, string(protocol))
+
+			for _, hints := range []string{"one; n=1", "another; n=1", "a third; n=1"} {
+				require.Equal(t, "first", g.request(t, "Bearer one", hints))
+			}
+			timestamped := "/" + timestampedReplicaAttestationPath
+			require.Equal(t, []string{"/v1/models", timestamped, timestamped, timestamped}, gateway.paths(), "each request asks the gateway for its replica")
+			require.Equal(t, int32(1), gateway.connections.Load(), "over the connection that the gateway's other requests use")
+		})
+	}
+}
+
+// A redirect of a request for a replica is refused on a shared connection
+// too: nothing is asked of its target, on the gateway or on another origin,
+// and nothing is sealed.
+func TestARedirectedRequestForAReplicaReachesNoOtherTarget(t *testing.T) {
+	replica := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set(sealHeader, "first")
+		w.Header().Set(repoHeader, "tinfoilsh/test")
+		_, _ = io.WriteString(w, "document")
+	}
+	elsewhere := newPickGateway(t, true, replica)
+	for _, location := range []string{"/elsewhere", elsewhere.URL + "/elsewhere"} {
+		gateway := newPickGateway(t, true, func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/elsewhere" {
+				replica(w, r)
+				return
+			}
+			w.Header().Set("Location", location)
+			w.WriteHeader(http.StatusFound)
+		})
+		g := gateway.client()
+
+		req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
+		require.NoError(t, err)
+		req.Header.Set(modelHeader, sealTestModel)
+		req.Header.Set("Authorization", "Bearer key")
+		_, err = g.RoundTrip(req)
+		require.ErrorIs(t, err, errs.ErrNetwork, location)
+		require.Equal(t, []string{"/" + timestampedReplicaAttestationPath, "/" + replicaAttestationPath}, gateway.paths(), "nothing follows the redirect to %s", location)
+		require.Empty(t, elsewhere.paths(), location)
+		require.Empty(t, g.sent, location)
+		require.Equal(t, int32(1), gateway.connections.Load(), "both requests for a replica went over one connection")
+	}
+}
+
+// The size bound of an attestation document holds on a shared connection: an
+// answer above it fails the request, nothing is sealed, and the connection
+// serves the request that comes next.
+func TestAnOversizedAnswerToARequestForAReplicaIsRefused(t *testing.T) {
+	var oversized atomic.Bool
+	oversized.Store(true)
+	chunk := make([]byte, 1<<20)
+	gateway := newPickGateway(t, true, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(sealHeader, "first")
+		w.Header().Set(repoHeader, "tinfoilsh/test")
+		switch {
+		case !oversized.Load():
+			_, _ = io.WriteString(w, "document")
+		case r.URL.Path == "/"+timestampedReplicaAttestationPath:
+			// No timestamped document: the client asks with a nonce.
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			for written := 0; written <= fetch.MaxDocumentBytes; written += len(chunk) {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+			}
+		}
+	})
+	g := gateway.client()
+
+	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
+	require.NoError(t, err)
+	req.Header.Set(modelHeader, sealTestModel)
+	_, err = g.RoundTrip(req)
+	require.ErrorIs(t, err, errs.ErrNetwork)
+	require.ErrorContains(t, err, fmt.Sprintf("exceeds %d bytes", fetch.MaxDocumentBytes))
+	require.Empty(t, g.sent, "nothing is sealed to the replica of an answer that is too large")
+
+	oversized.Store(false)
+	require.Equal(t, "first", g.request(t, "", "after; n=1"))
+	require.Equal(t, int32(1), gateway.connections.Load(), "the connection that carried the oversized answer serves the next request")
 }
