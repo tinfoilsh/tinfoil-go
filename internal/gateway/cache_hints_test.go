@@ -39,30 +39,36 @@ func tokensOf(t *testing.T, path, body string) map[string]string {
 // beside its version and its tokens.
 const hintsFlagsAndSize = "whn"
 
-// The vectors of the client specification, and a request of each other
-// shape.
+// The vectors of the client specification, and a chat about an inline image.
 func TestCacheHintsVectors(t *testing.T) {
-	const path = "/v1/chat/completions"
-	require.Equal(t, specCacheHints, hintsOf(t, path, specCacheBody))
-	words := strings.Repeat("word ", 400)
-	long := `{"model":"test-model","messages":[{"role":"user","content":"` + words + `"}]}`
-	require.Equal(t, "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; u=5e9ba26abd879cd7f132ab411c54cb89; c=0cee1ab4509002beb63336f382c086db; w=0; h=0; n=2000", hintsOf(t, path, long),
-		"the first token of the user message covers its first bytes, and the second a longer window of it and its length")
-
+	const chat, partition = "/v1/chat/completions", "v=1; p=2887dac03c29918ecc3f73d87cbdcb32"
+	require.Equal(t, specCacheHints, hintsOf(t, chat, specCacheBody))
+	user := func(content string) string {
+		return `{"model":"test-model","messages":[{"role":"user","content":"` + content + `"}]}`
+	}
 	image := "data:image/png;base64," + strings.Repeat("A", 2978)
 	for name, tc := range map[string]struct{ path, body, want string }{
-		"a later turn of a chat under a long system prompt": {path,
-			`{"messages":[{"role":"system","content":"` + words + `"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"more"}]}`,
-			"v=1; p=2887dac03c29918ecc3f73d87cbdcb32; s=29ad285c91ad7f69a5d6461aadb5ca95; u=547ca5cd239b55d21b629ae556826be4; c=4e84d293459efbb1816bd017270502cc; w=1; h=1; n=2011"},
+		"a user message past the window of its first token": {chat,
+			user(strings.Repeat("word ", 400)),
+			partition + "; u=5e9ba26abd879cd7f132ab411c54cb89; c=0cee1ab4509002beb63336f382c086db; w=0; h=0; n=2000"},
+		"a user message past the window of its second token": {chat,
+			user(strings.Repeat("word ", 4000)),
+			partition + "; u=5e9ba26abd879cd7f132ab411c54cb89; c=efdd3a1b9358c2931a88922ee0c61b30; w=0; h=0; n=20000"},
+		"a longer one that is the same in that window": {chat,
+			user(strings.Repeat("word ", 4001)),
+			partition + "; u=5e9ba26abd879cd7f132ab411c54cb89; c=f54ea6bbccacdf54935d965ea3f45800; w=0; h=0; n=20005"},
+		"a later turn of a chat under a long system prompt": {chat,
+			`{"messages":[{"role":"system","content":"` + strings.Repeat("a", 2000) + `"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"more"}]}`,
+			partition + "; s=71840e758bdcc92cb31ab96007aebe89; u=547ca5cd239b55d21b629ae556826be4; c=4e84d293459efbb1816bd017270502cc; w=1; h=1; n=2011"},
 		"a completion": {"/v1/completions",
 			`{"prompt":"Once upon a time","prompt_cache_key":"k1"}`,
-			"v=1; p=2887dac03c29918ecc3f73d87cbdcb32; k=c6c8382c3855a533575591dd2f536be9; s=34b6e5c20c9d73bdcabcb0062a9587b6; w=0; h=0; n=16"},
+			partition + "; k=c6c8382c3855a533575591dd2f536be9; s=34b6e5c20c9d73bdcabcb0062a9587b6; w=0; h=0; n=16"},
 		"a response that continues a stored one": {"/v1/responses",
-			`{"instructions":"be brief","input":[{"role":"user","content":"hello"}],"previous_response_id":"resp_1"}`,
-			"v=1; p=2887dac03c29918ecc3f73d87cbdcb32; s=20873254bb5b9b6807929e1c61395538; w=0; h=1; n=13"},
-		"a chat about an inline image": {path,
+			`{"instructions":"be brief","input":[{"role":"user","content":"hi"}],"previous_response_id":"resp_1"}`,
+			partition + "; s=20873254bb5b9b6807929e1c61395538; w=0; h=1; n=10"},
+		"a chat about an inline image": {chat,
 			`{"messages":[{"role":"user","content":[{"type":"text","text":"what is this"},{"type":"image_url","image_url":{"url":"` + image + `"}}]}]}`,
-			"v=1; p=2887dac03c29918ecc3f73d87cbdcb32; u=e864fa5539fc1119fa278c0af972b644; c=f0527772aa35f487f85c2da51c787936; w=0; h=0; n=12"},
+			partition + "; u=e864fa5539fc1119fa278c0af972b644; c=f0527772aa35f487f85c2da51c787936; w=0; h=0; n=12"},
 	} {
 		require.Equal(t, tc.want, hintsOf(t, tc.path, tc.body), name)
 	}
