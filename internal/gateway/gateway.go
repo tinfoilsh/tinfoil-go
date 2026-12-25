@@ -865,7 +865,7 @@ func (t *Transport) scopeCache(h http.Header, path string, fields map[string]jso
 	if secret == "" || err != nil {
 		return body, err
 	}
-	hints, err := cacheHints(secret, path, fields, len(body))
+	hints, err := cacheHints(secret, path, fields)
 	if err != nil {
 		return nil, err
 	}
@@ -889,7 +889,7 @@ func (t *Transport) hintPartition(req *http.Request) error {
 	case size <= 0:
 		size = unknownSize
 	}
-	hints, err := cacheHints(t.secret, "", nil, size)
+	hints, err := partitionHints(t.secret, size)
 	if err != nil {
 		return err
 	}

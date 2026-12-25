@@ -363,12 +363,12 @@ func TestAnAnswerWhoseRuleDoesNotReadNamesOneReplica(t *testing.T) {
 }
 
 // A gateway that names no rule is remembered as before there were rules: a
-// replica for the requests with the same value of every member, whatever the
-// size of the body, which a seal redirect replaces.
+// replica for the requests with the same value of every member that a rule
+// can cover, whatever the flags and the size, which a seal redirect replaces.
 func TestAGatewayWithoutRulesIsRememberedByAllTheHints(t *testing.T) {
 	g := newRulesGateway(t)
 	tr := g.client()
-	conversation, grown, other := hinted("p=1", "t=2", "s=3", "u=4", "c=5", "n=100"), hinted("p=1", "t=2", "s=3", "u=4", "c=5", "n=2000"), hinted("p=1", "t=2", "s=3", "u=8", "c=9", "n=100")
+	conversation, grown, other := hinted("p=1", "t=2", "s=3", "u=4", "c=5", "w=0", "h=0", "n=100"), hinted("p=1", "t=2", "s=3", "u=4", "c=5", "w=1", "h=1", "n=2000"), hinted("p=1", "t=2", "s=3", "u=8", "c=9", "w=0", "h=0", "n=100")
 	g.answers(func(hints string) http.Header {
 		if hints == other {
 			return names("rb", "")
@@ -377,7 +377,7 @@ func TestAGatewayWithoutRulesIsRememberedByAllTheHints(t *testing.T) {
 	}, nil)
 	require.Equal(t, "ra", g.get(t, tr, conversation))
 	require.Equal(t, "ra", g.get(t, tr, grown))
-	require.Equal(t, 1, g.asked(), "the same conversation with a larger body asks for no replica")
+	require.Equal(t, 1, g.asked(), "a later and larger turn of the same conversation asks for no replica")
 	require.Equal(t, "rb", g.get(t, tr, other))
 	require.Equal(t, 2, g.asked(), "and another conversation of the same prompt prefix asks for its own")
 	require.Equal(t, "ra", g.get(t, tr, ""))

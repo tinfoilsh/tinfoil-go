@@ -239,7 +239,7 @@ const (
 	specCacheBody   = `{"model":"test-model","prompt_cache_key":"spec","tools":[{"strict":true,"name":"f","n":1.5}],"messages":[{"role":"system","content":"sys"},{"role":"user","content":"hello"}]}`
 	specCacheSecret = "KqdnLRGE_WzkenhJak71wArWVJYxTL01IFGkqxcX3Q4"
 	specCacheSalt   = "F2pNViQ1aUPagy4IE_5pVQqz2FJKADsdYuTEsV0tFes"
-	specCacheHints  = "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; k=51bdb59471bd66de059ebb31078d37a3; t=6d8e0eab54c5877e6fddf427d0ad6bc0; s=f182391294f72c108830a4841b5eecc1; u=547ca5cd239b55d21b629ae556826be4; c=36a2a06026fdd9f98935dbc585c5c944; n=174"
+	specCacheHints  = "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; k=51bdb59471bd66de059ebb31078d37a3; t=6d8e0eab54c5877e6fddf427d0ad6bc0; s=f182391294f72c108830a4841b5eecc1; u=547ca5cd239b55d21b629ae556826be4; c=4e84d293459efbb1816bd017270502cc; w=0; h=0; n=9"
 )
 
 func TestSealJSONRoutingPreservesInjectedBodyAcrossRetries(t *testing.T) {
@@ -430,7 +430,7 @@ func TestSealCacheScopeUsesNoCredential(t *testing.T) {
 		resp.Body.Close()
 		require.JSONEq(t, `"`+specCacheSecret+`"`, string(fields[cachesecret.Field]), "%q", authorization)
 		require.JSONEq(t, `"`+specCacheSalt+`"`, string(fields[cachesecret.SaltField]), "%q", authorization)
-		require.Equal(t, "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; n=50", hints, "%q", authorization)
+		require.Equal(t, "v=1; p=2887dac03c29918ecc3f73d87cbdcb32; w=0; h=0; n=0", hints, "%q", authorization)
 	}
 }
 
