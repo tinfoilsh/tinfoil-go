@@ -29,6 +29,18 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+// The version is read from the build information once, so that asking for it
+// on every request costs no parsing and no allocation.
+func TestVersionIsReadOnce(t *testing.T) {
+	want := Version()
+	allocations := testing.AllocsPerRun(100, func() {
+		if Version() != want {
+			t.Error("the version changed between two calls")
+		}
+	})
+	assert.Zero(t, allocations)
+}
+
 func TestIsRelease(t *testing.T) {
 	assert.True(t, IsRelease("1.2.3"))
 	for _, v := range []string{"", "devel", "unknown"} {
