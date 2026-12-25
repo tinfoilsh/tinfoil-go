@@ -191,9 +191,9 @@ func TestCacheHintsCountTheTextOfThePrompt(t *testing.T) {
 		"completions: a list of prompts": {completions,
 			`{"prompt":["one","two"]}`,
 			len("one") + len("two")},
-		"completions: never less than nothing, whatever its messages take from it": {completions,
-			`{"prompt":"hi","messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":` + image + `}}]}]}`,
-			0},
+		"completions: the prompt alone, whatever messages the body carries": {completions,
+			`{"prompt":"hi","messages":[{"role":"assistant","content":[{"type":"image_url","image_url":{"url":` + image + `}}],"tool_calls":[{"id":"call_1"}]}]}`,
+			len("hi")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			require.Equal(t, strconv.Itoa(tc.size), tokensOf(t, tc.path, tc.body)["n"])

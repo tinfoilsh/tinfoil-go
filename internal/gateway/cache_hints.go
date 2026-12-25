@@ -101,14 +101,14 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage) (string,
 			system = firstMessageContent(list, "system", "developer")
 			user = firstMessageContent(list, "user")
 		}
-		size += messageContentLen(history)
+		size += itemsLen(history)
 	case strings.HasSuffix(path, completionsPath):
 		// A bare prompt opens no conversation: it stands in the system
 		// prompt's place, where its prefix says which requests go together.
 		system = value("prompt")
 		size += valueLen(system)
 		// The model router reads the messages of every request but a
-		// response request as its turns.
+		// response request as its turns, which add nothing to this prompt.
 		history = value("messages")
 	case strings.HasSuffix(path, responsesPath):
 		system = value("instructions")
@@ -123,7 +123,7 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage) (string,
 				system = firstMessageContent(input, "system", "developer")
 			}
 		}
-		size += messageContentLen(history)
+		size += itemsLen(history)
 		if value(previousResponseField) != nil {
 			// The input continues a stored response, so it holds the latest
 			// turn and not the first.
@@ -131,7 +131,6 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage) (string,
 		}
 	}
 	turns, _ := history.([]any)
-	size += textDelta(turns)
 	later = later || laterTurn(turns)
 	toolsWindow, systemWindow := flattenValue(tools, hintsFieldBytes), flattenValue(system, hintsFieldBytes)
 	conversation := flattenValue(user, hintsConversationBytes)
@@ -157,9 +156,7 @@ func cacheHints(secret, path string, fields map[string]json.RawMessage) (string,
 	}
 	shared := len(toolsWindow)+len(systemWindow) >= hintsFieldBytes-hintsFrameBytes
 	hints += hintsSetMember + hintsFlag(shared) + hintsTurnMember + hintsFlag(later)
-	// What the turns of a completion request add to its prompt can be less
-	// than nothing, which a size is not.
-	return hints + hintsSizeMember + strconv.Itoa(max(size, 0)), nil
+	return hints + hintsSizeMember + strconv.Itoa(size), nil
 }
 
 // hintsFlag returns the value of a member that says yes or no.
@@ -217,32 +214,20 @@ func firstMessageContent(messages []any, roles ...string) any {
 	return nil
 }
 
-// messageContentLen sums the bytes of the strings in the content of each
-// message in v. A value that is no list is measured as it is.
-func messageContentLen(v any) int {
-	list, ok := v.([]any)
+// itemsLen returns the size of the text of v, the messages of a request or
+// the input items of a response request: of each one that is an object, the
+// text of its content and of its output, and the strings of its tool calls
+// and of its arguments. A value that is no list is measured as it is.
+func itemsLen(v any) int {
+	items, ok := v.([]any)
 	if !ok {
 		return valueLen(v)
 	}
 	n := 0
-	for _, m := range list {
-		if message, ok := m.(map[string]any); ok {
-			n += valueLen(message["content"])
+	for _, item := range items {
+		if message, ok := item.(map[string]any); ok {
+			n += textLen(message["content"]) + valueLen(message["tool_calls"]) + valueLen(message["arguments"]) + textLen(message["output"])
 		}
-	}
-	return n
-}
-
-// textDelta returns what the text of turns adds to what messageContentLen
-// counts of them: the calls of tools and their output, which are no content,
-// less the content parts that carry no text, such as an image, whose bytes
-// are not the tokens that an engine computes.
-func textDelta(turns []any) int {
-	n := 0
-	for _, turn := range turns {
-		message, _ := turn.(map[string]any)
-		n += valueLen(message["tool_calls"]) + valueLen(message["arguments"]) + textLen(message["output"])
-		n += textLen(message["content"]) - valueLen(message["content"])
 	}
 	return n
 }
