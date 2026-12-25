@@ -43,6 +43,9 @@ type rulesGateway struct {
 	// that it returns, or with the replica's response when it returns nil.
 	pick     func(hints string) http.Header
 	redirect func(label, hints string) http.Header
+	// state, when set, returns what the gateway adds to the response of a
+	// sealed request with these cache hints that the replica label served.
+	state func(label, hints string) http.Header
 	// picks has the cache hints of each request for a replica, sealed the
 	// label and hinted the cache hints of each sealed request, redirects
 	// counts the 412 answers, and opened has the bodies that the replicas
@@ -94,7 +97,7 @@ func newRulesGateway(t *testing.T) *rulesGateway {
 	g.TLSServer = testutil.NewTLSServer(t, func(*tls.Config) {}, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hints := r.Header.Get(hintsHeader)
 		selection := strings.HasPrefix(r.URL.Path, "/"+replicaAttestationPath)
-		var answer http.Header
+		var answer, stated http.Header
 		g.mu.Lock()
 		if selection {
 			g.picks = append(g.picks, hints)
@@ -107,6 +110,8 @@ func newRulesGateway(t *testing.T) *rulesGateway {
 			}
 			if answer != nil {
 				g.redirects++
+			} else if g.state != nil {
+				stated = g.state(label, hints)
 			}
 		}
 		g.mu.Unlock()
@@ -118,6 +123,7 @@ func newRulesGateway(t *testing.T) *rulesGateway {
 		case answer != nil:
 			w.WriteHeader(http.StatusPreconditionFailed)
 		default:
+			maps.Copy(w.Header(), stated)
 			replica.ServeHTTP(w, r)
 		}
 	}))
@@ -131,6 +137,15 @@ func (g *rulesGateway) answers(pick func(hints string) http.Header, redirect fun
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.pick, g.redirect = pick, redirect
+}
+
+// states sets what g adds from now on to the response of each sealed request
+// that a replica serves: what state returns for the replica's label and the
+// request's cache hints.
+func (g *rulesGateway) states(state func(label, hints string) http.Header) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.state = state
 }
 
 // client returns a client of g that asks it for replicas, and that verifies
@@ -205,6 +220,14 @@ func (g *rulesGateway) asked() int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return len(g.picks)
+}
+
+// verified returns how many times a client of g has tried to verify the
+// replica label.
+func (g *rulesGateway) verified(label string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.verifications[label]
 }
 
 // attempts returns how many sealed requests g has received, and how many of
@@ -334,6 +357,103 @@ func TestARuleOfTheEmptyHintAndItsReplicas(t *testing.T) {
 	g.answers(func(string) http.Header { return names("rc", "p t s") }, nil)
 	require.Equal(t, "rc", g.get(t, tr, hinted("p=1", "t=2", "s=7", "u=4", "c=5")))
 	require.Equal(t, 2, g.asked(), "a request with a prompt is not covered by the rule of those without one")
+}
+
+// The gateway can state a routing rule on the response of a sealed request
+// that it served. The rule's replicas are then the replica that served the
+// request and the ones that the response lists, in place of the ones that
+// the rule had: later requests spread over them without asking, and each is
+// verified when a request first goes to it. No other rule is removed.
+func TestAServedResponseReplacesTheReplicasOfItsRule(t *testing.T) {
+	const rule, kept = "p t s k u c", "ptskuc(1,2,3,4,-,-)"
+	g := newRulesGateway(t)
+	tr := g.client()
+	conversation := hinted("p=1", "t=2", "s=3", "k=4")
+	replicas := []string{"ra", "rb", "rc"}
+	g.answers(func(string) http.Header { return names("ra", rule) }, nil)
+	require.Equal(t, "ra", g.get(t, tr, conversation))
+	require.Equal(t, map[string][]string{kept: {"ra"}}, held(tr))
+
+	g.states(func(label, _ string) http.Header { return names(label, rule, "rb", "rc") })
+	require.Equal(t, "ra", g.get(t, tr, conversation), "the request goes to the one replica of its rule")
+	g.states(nil)
+	require.Equal(t, map[string][]string{kept: replicas}, held(tr), "whose response states the rule's replicas, the one that served it first")
+	require.Zero(t, g.verified("rb")+g.verified("rc"), "a listed replica is not verified before a request goes to it")
+
+	used := map[string]int{}
+	for range listedRequests {
+		used[g.get(t, tr, conversation)]++
+	}
+	for _, label := range replicas {
+		require.GreaterOrEqual(t, used[label], listedShare, "the requests spread over the rule's replicas: %v", used)
+		require.Equal(t, 1, g.verified(label), "each of which is verified once")
+	}
+	require.Equal(t, 1, g.asked(), "and none of them asks for a replica")
+
+	g.states(func(label, _ string) http.Header {
+		if label == "rb" {
+			return names("rb", rule, "rc")
+		}
+		return nil
+	})
+	// The first request that rb serves states the rule again.
+	for sent := 0; len(held(tr)[kept]) == len(replicas); sent++ {
+		require.Less(t, sent, listedRequests, "no request was sealed to rb")
+		g.get(t, tr, conversation)
+	}
+	require.Equal(t, map[string][]string{kept: {"rb", "rc"}}, held(tr), "a later response replaces the rule's replicas")
+
+	g.states(func(label, _ string) http.Header { return names(label, "p t s", "rd") })
+	served := g.get(t, tr, conversation)
+	g.states(nil)
+	require.Equal(t, map[string][]string{kept: {"rb", "rc"}, "pts(1,2,3)": {served, "rd"}}, held(tr), "a response that states another rule leaves the rule that its request was sent by")
+	require.Equal(t, 1, g.asked())
+}
+
+// The response of a served request states a rule only when it names the
+// replica that the request was sealed to, once, with a rule and a list that
+// read as the two headers are written, and never to a client that works from
+// a caller's catalog. Nothing is kept of any other response: its request is
+// served, so no replica has to come of it.
+func TestAServedResponseThatStatesNoRuleChangesNothing(t *testing.T) {
+	const rule = "p t s k u c"
+	for name, stated := range map[string]http.Header{
+		"no replica":                 {ruleHeader: {rule}, alsoHeader: {"rb"}},
+		"another replica":            names("rb", rule, "rc"),
+		"the replica in two lines":   {sealHeader: {"ra", "ra"}, ruleHeader: {rule}},
+		"no rule":                    names("ra", ""),
+		"a list without a rule":      names("ra", "", "rb"),
+		"an unknown member":          names("ra", "p x"),
+		"a repeated member":          names("ra", "p t t"),
+		"members out of their order": names("ra", "t p"),
+		"an empty rule":              {sealHeader: {"ra"}, ruleHeader: {""}},
+		"a rule in two lines":        {sealHeader: {"ra"}, ruleHeader: {rule, rule}},
+		"a list with no label in it": names("ra", rule, "rb", "not a label"),
+		"a list in two lines":        {sealHeader: {"ra"}, ruleHeader: {rule}, alsoHeader: {"rb", "rc"}},
+		"labels without a space":     {sealHeader: {"ra"}, ruleHeader: {rule}, alsoHeader: {"rb,rc"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newRulesGateway(t)
+			tr := g.client()
+			conversation := hinted("p=1", "t=2", "s=3", "k=4")
+			g.answers(func(string) http.Header { return names("ra", "p t s") }, nil)
+			g.states(func(string, string) http.Header { return stated })
+			require.Equal(t, "ra", g.get(t, tr, conversation))
+			require.Equal(t, "ra", g.get(t, tr, conversation))
+			require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}}, held(tr))
+			require.Equal(t, 1, g.asked())
+		})
+	}
+
+	t.Run("a caller's catalog", func(t *testing.T) {
+		g := newRulesGateway(t)
+		tr := g.client()
+		tr.ask = nil
+		tr.catalog = staticCatalog(Catalog{sealTestModel: {Repo: "tinfoilsh/test", Hosts: []string{"ra"}}})
+		g.states(func(label, _ string) http.Header { return names(label, "p t s", "rb") })
+		require.Equal(t, "ra", g.get(t, tr, hinted("p=1", "t=2", "s=3", "u=4", "c=5")))
+		require.Equal(t, map[string][]string{"ptskuc(1,2,3,-,4,5)": {"ra"}}, held(tr))
+	})
 }
 
 // An answer whose rule or list does not read as the two headers are written
@@ -576,8 +696,8 @@ func TestEveryRequestForAModelCarriesCacheHints(t *testing.T) {
 	require.Positive(t, g.asked())
 }
 
-// Requests of every kind at once, while the gateway moves some of them, are
-// all answered.
+// Requests of every kind at once, while the gateway moves some of them and
+// states a rule on the responses of others, are all answered.
 func TestRulesUnderConcurrentRequests(t *testing.T) {
 	const callers, requests = 16, 24
 	g := newRulesGateway(t)
@@ -598,6 +718,14 @@ func TestRulesUnderConcurrentRequests(t *testing.T) {
 			return names("rb", "p t s k u c")
 		}
 		return names("rb", "p t s k u c", "rc")
+	})
+	stated := 0
+	g.states(func(label, _ string) http.Header {
+		// Every third response states the replicas of its request's rule.
+		if stated++; stated%3 != 0 {
+			return nil
+		}
+		return names(label, "p t s k u c", "rb", "rc")
 	})
 	failures := make(chan error, callers*requests)
 	var wg sync.WaitGroup

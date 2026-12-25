@@ -147,7 +147,7 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, e
 	if code == http.StatusNoContent {
 		doc = nil
 	}
-	covers, also := sealRule(answer)
+	covers, also, _ := sealRule(answer)
 	entry := CatalogEntry{Repo: answer.Get(repoHeader), Project: answer.Get(projectHeader), Hosts: []string{label}}
 	return selection{label: label, entry: entry, doc: doc, covers: covers, also: also}, nil
 }

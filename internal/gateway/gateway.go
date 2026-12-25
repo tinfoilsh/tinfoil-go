@@ -506,13 +506,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		routed := resp.Header.Get(sealHeader)
 		if resp.StatusCode != http.StatusPreconditionFailed || routed == "" || routed == r.host || !replayable {
+			t.keepRule(c, r, resp.Header)
 			return resp, nil
 		}
 		// A caller's catalog has no rules: the redirect is for the requests
 		// with the same value of every member.
 		covers, also := allHints, []string(nil)
 		if t.ask != nil {
-			covers, also = sealRule(resp.Header)
+			covers, also, _ = sealRule(resp.Header)
 		}
 		resp.Body.Close()
 		if redirects == maxSealRedirects {
@@ -525,6 +526,26 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		corrected := ruleKeyOf(c.model, covers, c.values())
 		t.rules.correct(rule, corrected, ruleReplicas(r, also))
 		rule = corrected
+	}
+}
+
+// keepRule keeps the routing rule that the gateway states in answer, the
+// headers of its response to c's request, which it served from r, the
+// replica that the request was sealed to: the rule's replicas are then r
+// and the ones that the response lists, in place of the ones that the rule
+// had. Nothing is kept with a caller's catalog, which has no rules, or of a
+// response that names no replica, that names another one than r, or whose
+// rule or list does not read as one: its request is served, so no replica
+// has to come of it.
+func (t *Transport) keepRule(c caller, r replica, answer http.Header) {
+	if t.ask == nil {
+		return
+	}
+	if labels := answer.Values(sealHeader); len(labels) != 1 || labels[0] != r.host {
+		return
+	}
+	if covers, also, ok := sealRule(answer); ok {
+		t.rules.store(ruleKeyOf(c.model, covers, c.values()), ruleReplicas(r, also))
 	}
 }
 

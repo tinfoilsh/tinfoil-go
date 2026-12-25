@@ -148,11 +148,12 @@ func (r *rules) forget(key ruleKey, failed replica) {
 // sealRule reads the routing rule of a gateway's answer that names a
 // replica: the members that the rule covers, and the labels of the rule's
 // further replicas. An answer without a rule, or whose rule or list does not
-// read as one, has the rule allHints and no further replica.
-func sealRule(answer http.Header) (hintSet, []string) {
+// read as one, has the rule allHints and no further replica, and sealRule
+// reports that the answer states none.
+func sealRule(answer http.Header) (hintSet, []string, bool) {
 	rule, lists := answer.Values(ruleHeader), answer.Values(alsoHeader)
 	if len(rule) != 1 || len(lists) > 1 {
-		return allHints, nil
+		return allHints, nil, false
 	}
 	var covers hintSet
 	next := 0
@@ -160,20 +161,20 @@ func sealRule(answer http.Header) (hintSet, []string) {
 		// A letter that is unknown, repeated or out of order.
 		member := strings.Index(hintLetters, letter)
 		if len(letter) != 1 || member < next {
-			return allHints, nil
+			return allHints, nil, false
 		}
 		covers |= hintBit(member)
 		next = member + 1
 	}
 	if len(lists) == 0 {
-		return covers, nil
+		return covers, nil, true
 	}
 	also := strings.Split(lists[0], alsoSeparator)
 	for _, label := range also {
 		// A comma inside a value is a separator that is written otherwise.
 		if strings.Contains(label, ",") || fetch.CheckHost(label) != nil {
-			return allHints, nil
+			return allHints, nil, false
 		}
 	}
-	return covers, also
+	return covers, also, true
 }
