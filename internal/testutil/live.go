@@ -13,14 +13,34 @@ const (
 	chatPath           = "/v1/chat/completions"
 	transcriptionKind  = "audio"
 	transcriptionsPath = "/v1/audio/transcriptions"
+	// liveGate turns on the live tests, and live CI sets it. gatewayGate
+	// turns on the ones that send requests through Tinfoil's gateway, and
+	// live CI does not set it.
+	liveGate    = "RUN_TINFOIL_INTEGRATION"
+	gatewayGate = "RUN_TINFOIL_GATEWAY_INTEGRATION"
 )
 
 // RequireLive must be the first call in tests named TestLive* that contact
 // external services; the gate keeps default runs local and the prefix selects live CI.
 func RequireLive(t *testing.T, requiredEnv ...string) {
 	t.Helper()
-	if testing.Short() || os.Getenv("RUN_TINFOIL_INTEGRATION") != "true" {
-		t.Skip("live test; set RUN_TINFOIL_INTEGRATION=true without -short to run")
+	requireGate(t, liveGate, requiredEnv)
+}
+
+// RequireLiveGateway is RequireLive for a test that sends requests through
+// Tinfoil's gateway. The prefix selects such a test in live CI too, where its
+// gate is not set, so that it runs only when a person turns it on.
+func RequireLiveGateway(t *testing.T, requiredEnv ...string) {
+	t.Helper()
+	requireGate(t, gatewayGate, requiredEnv)
+}
+
+// requireGate skips the test unless gate is set to true in a run without
+// -short, and then fails it when a variable in requiredEnv is not set.
+func requireGate(t *testing.T, gate string, requiredEnv []string) {
+	t.Helper()
+	if testing.Short() || os.Getenv(gate) != "true" {
+		t.Skipf("live test; set %s=true without -short to run", gate)
 	}
 	for _, name := range requiredEnv {
 		if os.Getenv(name) == "" {
