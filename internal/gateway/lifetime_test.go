@@ -228,6 +228,99 @@ func TestAnAnswerStartsTheLifetimeOfItsRuleAgain(t *testing.T) {
 	})
 }
 
+// An answer that states another lifetime for a rule gives the rule that
+// lifetime, shorter or longer than the one that it had.
+func TestAnAnswerThatStatesAnotherLifetimeGivesItToTheRule(t *testing.T) {
+	const shorter, shorterRule = time.Minute, "p t s; max-age=60"
+	synctest.Test(t, func(t *testing.T) {
+		set := hinted("p=1", "t=2", "s=3")
+		g := newRoutedGateway("first", "second", "last")
+		g.states(t, limitedRule)
+		require.Equal(t, "first", g.request(t, "", set))
+
+		g.serves("first", http.StatusNoContent, names("first", shorterRule))
+		require.Equal(t, "first", g.request(t, "", set))
+		g.reply = nil
+		time.Sleep(shorter - time.Second)
+		require.Equal(t, "first", g.request(t, "", set))
+		require.Len(t, g.picks, 1)
+		time.Sleep(time.Second)
+		require.Equal(t, "second", g.request(t, "", set), "the rule ends with the shorter lifetime that an answer stated last")
+		require.Len(t, g.picks, 2)
+
+		g.serves("second", http.StatusNoContent, names("second", shorterRule))
+		require.Equal(t, "second", g.request(t, "", set))
+		time.Sleep(shorter - time.Second)
+		g.serves("second", http.StatusNoContent, names("second", limitedRule))
+		require.Equal(t, "second", g.request(t, "", set))
+		g.reply = nil
+		time.Sleep(ruleLifetime - time.Second)
+		require.Equal(t, "second", g.request(t, "", set), "and lasts for the longer one that an answer stated last")
+		require.Len(t, g.picks, 2)
+		time.Sleep(time.Second)
+		require.Equal(t, "last", g.request(t, "", set))
+		require.Len(t, g.picks, 3)
+	})
+}
+
+// The response of a served request whose rule does not read leaves the rule
+// that its request was sent by as it is, with its replicas and its lifetime,
+// which neither starts again nor ends.
+func TestAResponseWhoseRuleDoesNotReadLeavesTheLifetimeOfARule(t *testing.T) {
+	const elapsed = 100 * time.Second
+	for name, stated := range map[string]http.Header{
+		"a lifetime that does not read": names("first", unreadLifetimes["zero"], "listed"),
+		"members that do not read":      names("first", "p x; max-age=60", "listed"),
+		"a list that does not read":     {sealHeader: {"first"}, ruleHeader: {"p t s; max-age=60"}, alsoHeader: {"listed,other"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				set := hinted("p=1", "t=2", "s=3")
+				g := newRoutedGateway("first", "second")
+				g.states(t, limitedRule)
+				require.Equal(t, "first", g.request(t, "", set))
+
+				time.Sleep(elapsed)
+				g.serves("first", http.StatusNoContent, stated)
+				require.Equal(t, "first", g.request(t, "", set))
+				g.reply = nil
+				require.Equal(t, map[string][]string{"pts(1,2,3)": {"first"}}, held(g.Transport))
+
+				time.Sleep(ruleLifetime - elapsed - time.Second)
+				require.Equal(t, "first", g.request(t, "", set), "the rule lasts for its lifetime")
+				require.Len(t, g.picks, 1)
+				time.Sleep(time.Second)
+				require.Equal(t, "second", g.request(t, "", set), "and no longer")
+				require.Len(t, g.picks, 2)
+			})
+		})
+	}
+}
+
+// A rule that loses a replica that does not verify keeps its lifetime.
+func TestARuleThatLosesAReplicaKeepsItsLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		set := hinted("p=1", "t=2", "s=3")
+		g := newRoutedGateway("first", "last")
+		g.states(t, limitedRule, "second", "third")
+		g.broken["second"] = true
+		answered := time.Now()
+		require.Equal(t, "first", g.request(t, "", set))
+		for sent := 0; g.verifications["second"] == 0; sent++ {
+			require.Less(t, sent, listedRequests, "no request chose the replica")
+			require.NotEqual(t, "second", g.request(t, "", set))
+		}
+		require.Equal(t, map[string][]string{"pts(1,2,3)": {"first", "third"}}, held(g.Transport))
+
+		time.Sleep(time.Until(answered.Add(ruleLifetime - time.Second)))
+		require.NotEqual(t, "last", g.request(t, "", set))
+		require.Len(t, g.picks, 1)
+		time.Sleep(time.Second)
+		require.Equal(t, "last", g.request(t, "", set), "the rule ends when its lifetime is over")
+		require.Len(t, g.picks, 2)
+	})
+}
+
 // A rule that states no lifetime does not end.
 func TestARuleWithoutALifetimeDoesNotEnd(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
