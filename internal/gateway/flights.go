@@ -17,8 +17,10 @@ const busyInFlight = 2
 // flight to it: a request from when the replica is chosen for it until its
 // response has ended or it has failed there. Its zero value counts none.
 type flights struct {
-	mu     sync.Mutex
-	counts map[replica]int
+	mu sync.Mutex
+	// counts has the requests in flight to each replica by its host: a
+	// replica holds them whichever model they are for.
+	counts map[string]int
 }
 
 // begin counts one more request in flight to r.
@@ -31,20 +33,20 @@ func (f *flights) begin(r replica) {
 // add is begin for a caller that holds f.mu.
 func (f *flights) add(r replica) {
 	if f.counts == nil {
-		f.counts = map[replica]int{}
+		f.counts = map[string]int{}
 	}
-	f.counts[r]++
+	f.counts[r.host]++
 }
 
 // end counts one request in flight to r less.
 func (f *flights) end(r replica) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.counts[r] > 1 {
-		f.counts[r]--
+	if f.counts[r.host] > 1 {
+		f.counts[r.host]--
 		return
 	}
-	delete(f.counts, r)
+	delete(f.counts, r.host)
 }
 
 // take chooses one of replicas at random and counts one more request in
@@ -56,7 +58,7 @@ func (f *flights) take(replicas []replica, idle bool) (replica, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	chosen := replicas[rand.IntN(len(replicas))]
-	if idle && f.counts[chosen] >= busyInFlight {
+	if idle && f.counts[chosen.host] >= busyInFlight {
 		return replica{}, false
 	}
 	f.add(chosen)

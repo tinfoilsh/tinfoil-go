@@ -131,6 +131,28 @@ func TestARuleWithoutALifetimeIsUsedHoweverBusyItsReplicasAre(t *testing.T) {
 	})
 }
 
+// A replica holds the requests of every model that it serves: the ones of
+// another model that are in flight to it make it busy for a rule with a
+// lifetime as the ones of the rule's own model do.
+func TestTheRequestsOfEveryModelMakeAReplicaBusy(t *testing.T) {
+	const other = "other-model"
+	g := newRoutedGateway("first")
+	g.policy = gatewayPolicy{pins: map[string]pinnedModel{sealTestModel: sealTestPolicy.pins[sealTestModel], other: sealTestPolicy.pins[sealTestModel]}}
+	g.states(t, limitedRule)
+	set := hinted("p=1", "t=2", "s=3")
+	require.Equal(t, "first", g.request(t, "", set))
+	for range busyInFlight {
+		_, label := g.openFor(t, other, set)
+		require.Equal(t, "first", label)
+	}
+	require.Equal(t, map[string]int{"first": busyInFlight}, inFlight(g.Transport))
+	require.Len(t, g.picks, 2, "each model has its rule")
+
+	g.open(t, set)
+	require.Len(t, g.picks, 3, "a request for the first model finds the replica of its rule busy with the requests for the other")
+	require.Equal(t, map[string]int{"first": busyInFlight + 1}, inFlight(g.Transport))
+}
+
 // A request that finds the rule that covers it busy asks at once: it does
 // not go by a rule of fewer members. The answer is kept under the members
 // that it states, as any answer is, and leaves the busy rule as it is when

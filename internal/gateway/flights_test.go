@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,9 +25,7 @@ func inFlight(tr *Transport) map[string]int {
 	tr.flights.mu.Lock()
 	defer tr.flights.mu.Unlock()
 	counts := map[string]int{}
-	for r, held := range tr.flights.counts {
-		counts[r.host] += held
-	}
+	maps.Copy(counts, tr.flights.counts)
 	return counts
 }
 
@@ -35,9 +34,15 @@ func inFlight(tr *Transport) map[string]int {
 // the label of the replica that answered it.
 func (g *routedGateway) open(t *testing.T, hints string) (*http.Response, string) {
 	t.Helper()
+	return g.openFor(t, sealTestModel, hints)
+}
+
+// openFor is open for a request for model.
+func (g *routedGateway) openFor(t *testing.T, model, hints string) (*http.Response, string) {
+	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
 	require.NoError(t, err)
-	req.Header.Set(modelHeader, sealTestModel)
+	req.Header.Set(modelHeader, model)
 	req.Header.Set(hintsHeader, hints)
 	resp, err := g.RoundTrip(req)
 	require.NoError(t, err)
