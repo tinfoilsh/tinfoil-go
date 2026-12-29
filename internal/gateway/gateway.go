@@ -231,6 +231,7 @@ type Transport struct {
 	secret   string
 	enclaves table[replica, *verifiedReplicaTransport]
 	rules    rules
+	flights  flights
 }
 
 // enclave returns r's transport, which counts as a use of r. It builds the
@@ -365,6 +366,8 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 				}
 				return nil, err
 			}
+			// No request goes to the replica.
+			t.flights.end(r)
 			if !force {
 				return rt.ensureVerified(ctx)
 			}
@@ -489,6 +492,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
+	// The request is in flight to r, until its response ends when it has
+	// one, and until it fails otherwise.
+	answered := false
+	defer func() {
+		if !answered {
+			t.flights.end(r)
+		}
+	}()
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	replayable := !hasBody || req.GetBody != nil
 	for redirects := 0; ; redirects++ {
@@ -512,6 +523,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 				t.keepConversation(c, r, rule)
 			}
 			t.keepRule(c, r, resp.Header)
+			answered = true
+			t.flights.land(resp, r)
 			return resp, nil
 		}
 		// A caller's catalog has no rules: the redirect is for the requests
@@ -524,7 +537,10 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		if redirects == maxSealRedirects {
 			return nil, errs.Network(fmt.Errorf("gateway kept routing away from the enclave the request was sealed to (last: %s)", routed))
 		}
+		// The request is in flight to the replica that the gateway names.
+		t.flights.end(r)
 		r.host = routed
+		t.flights.begin(r)
 		if rt, _, err = t.verified(req.Context(), r); err != nil {
 			return nil, fmt.Errorf("following gateway route to enclave %s: %w", routed, err)
 		}
@@ -581,13 +597,15 @@ func listsModels(req *http.Request) bool {
 }
 
 // candidate returns a verified replica for c's request, the replica's
-// transport, and the rule that the request is sent by: a replica, chosen at
-// random, of the rule that covers the request, when that replica verifies,
+// transport, and the rule that the request is sent by: the replica of the
+// rule that covers the request that holds the fewest requests in flight, or
+// one at random of those that hold equally few, when that replica verifies,
 // and otherwise the replica that the gateway picks, whose answer is then
 // kept under the rule that it names. A replica of a rule that does not
 // verify is removed from the rule. From a catalog it is the first of the
 // model's hosts that verifies, which the transport then keeps for requests
-// with the same cache hints.
+// with the same cache hints. The request counts as in flight to the replica
+// that candidate returns, until the caller ends that.
 func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verifiedReplicaTransport, ruleKey, error) {
 	// No replica serves a request that names no model, and a gateway that is
 	// asked for one answers as for a model that it does not serve.
@@ -613,6 +631,7 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 		for _, r.host = range inOrder(hosts, remembered.host) {
 			if rt, _, err = t.verified(ctx, r); err == nil {
 				t.rules.store(rule, []replica{r}, 0)
+				t.flights.begin(r)
 				break
 			}
 		}
@@ -623,11 +642,12 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 		if !ok {
 			break
 		}
-		r := kept.replicas[rand.IntN(len(kept.replicas))]
+		r := t.flights.take(kept.replicas)
 		rt, _, err := t.verified(ctx, r)
 		if err == nil {
 			return r, rt, rule, nil
 		}
+		t.flights.end(r)
 		if ctx.Err() != nil {
 			return replica{}, nil, ruleKey{}, err
 		}
@@ -639,6 +659,7 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 	}
 	rule := ruleKeyOf(c.model, answer.covers, values)
 	t.rules.store(rule, ruleReplicas(answer.replica, answer.also), answer.lifetime)
+	t.flights.begin(answer.replica)
 	return answer.replica, answer.transport, rule, nil
 }
 
