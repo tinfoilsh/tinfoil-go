@@ -506,7 +506,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		routed := resp.Header.Get(sealHeader)
-		if resp.StatusCode != http.StatusPreconditionFailed || routed == "" || routed == r.host || !replayable {
+		redirect := resp.StatusCode == http.StatusPreconditionFailed && routed != "" && routed != r.host
+		if !redirect || !replayable {
+			if !redirect {
+				t.keepConversation(c, r, rule)
+			}
 			t.keepRule(c, r, resp.Header)
 			return resp, nil
 		}
@@ -527,6 +531,23 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		corrected := ruleKeyOf(c.model, covers, c.values())
 		t.rules.correct(rule, corrected, ruleReplicas(r, also), lifetime)
 		rule = corrected
+	}
+}
+
+// keepConversation keeps the conversation of c's request on r, the replica
+// that served the request, when the request names a conversation and was
+// sent by the rule under sent, which covers fewer than all the members, so
+// that it also covers other conversations: r alone is then the replica for
+// the requests with the same value of every member, without a lifetime, and
+// the later turns of the conversation go to it. A rule that covers all the
+// members is the conversation's own already. Nothing is kept with a caller's
+// catalog, which has no rules.
+func (t *Transport) keepConversation(c caller, r replica, sent ruleKey) {
+	if t.ask == nil || sent.covers == allHints {
+		return
+	}
+	if values := c.values(); values.conversation() {
+		t.rules.store(ruleKeyOf(c.model, allHints, values), []replica{r}, 0)
 	}
 }
 

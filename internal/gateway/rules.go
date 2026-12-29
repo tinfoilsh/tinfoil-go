@@ -38,6 +38,9 @@ const (
 	// rule can state: a second and a day.
 	minLifetimeSeconds = 1
 	maxLifetimeSeconds = 86400
+	// conversationLetters are the members of the cache hints that name a
+	// conversation: a request that carries one of them is a turn of it.
+	conversationLetters = "kc"
 )
 
 // hintSet is a set of the members in hintLetters. The first of them has the
@@ -61,6 +64,17 @@ func (c caller) values() (values hintValues) {
 		}
 	}
 	return values
+}
+
+// conversation reports whether a request with these values names a
+// conversation.
+func (v hintValues) conversation() bool {
+	for member, letter := range hintLetters {
+		if v[member] != "" && strings.ContainsRune(conversationLetters, letter) {
+			return true
+		}
+	}
+	return false
 }
 
 // ruleKey is what a Transport keeps the replicas of a routing rule under:
