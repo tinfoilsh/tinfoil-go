@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/errs"
 	"github.com/tinfoilsh/tinfoil-go/internal/fetch"
@@ -40,15 +41,17 @@ type caller struct{ model, authorization, hints string }
 // selection is a gateway's answer to a request for a replica: the replica's
 // label, the model's entry to verify the replica against, the replica's
 // attestation document, and the answer's routing rule, which is the members
-// of the cache hints that it covers and the labels of its further replicas.
+// of the cache hints that it covers, the labels of its further replicas and
+// its lifetime, zero when it states none.
 // All of it is untrusted. The document is nil when the gateway answered
 // without one.
 type selection struct {
-	label  string
-	entry  CatalogEntry
-	doc    []byte
-	covers hintSet
-	also   []string
+	label    string
+	entry    CatalogEntry
+	doc      []byte
+	covers   hintSet
+	also     []string
+	lifetime time.Duration
 }
 
 // refusal is the gateway's answer, with a client or server error status, to
@@ -147,9 +150,9 @@ func fetchReplica(ctx context.Context, baseURL string, c caller, nonce []byte, e
 	if code == http.StatusNoContent {
 		doc = nil
 	}
-	covers, also, _ := sealRule(answer)
+	covers, also, lifetime, _ := sealRule(answer)
 	entry := CatalogEntry{Repo: answer.Get(repoHeader), Project: answer.Get(projectHeader), Hosts: []string{label}}
-	return selection{label: label, entry: entry, doc: doc, covers: covers, also: also}, nil
+	return selection{label: label, entry: entry, doc: doc, covers: covers, also: also, lifetime: lifetime}, nil
 }
 
 // labelList joins labels as the value of a query parameter: each encoded as a

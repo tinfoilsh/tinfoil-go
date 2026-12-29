@@ -160,8 +160,8 @@ func (g *routedGateway) request(t *testing.T, authorization, hints string) strin
 // sealTestModel with the cache hints.
 func (g *routedGateway) remembered(hints string) replica {
 	c := caller{model: sealTestModel, hints: hints}
-	replicas, _ := g.rules.entries.load(ruleKeyOf(c.model, allHints, c.values()))
-	return replicas[0]
+	kept, _ := g.rules.entries.load(ruleKeyOf(c.model, allHints, c.values()))
+	return kept.replicas[0]
 }
 
 // A client remembers the replica that the gateway names for a request by the
@@ -220,7 +220,7 @@ func TestTheRulesThatAClientKeepsAreBounded(t *testing.T) {
 	kept := []replica{g.remembered(hints(0))}
 	for i := 2; i < maxRules; i++ {
 		c := caller{model: sealTestModel, hints: hints(i)}
-		g.rules.store(ruleKeyOf(c.model, allHints, c.values()), kept)
+		g.rules.store(ruleKeyOf(c.model, allHints, c.values()), kept, 0)
 	}
 	g.request(t, "", hints(0))
 	require.Len(t, g.picks, 2, "a request that a rule covers asks for no replica")

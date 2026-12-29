@@ -251,7 +251,7 @@ func held(tr *Transport) map[string][]string {
 			}
 		}
 		var labels []string
-		for _, r := range kept.value {
+		for _, r := range kept.value.replicas {
 			labels = append(labels, r.host)
 		}
 		rules[strings.Join(letters, "")+"("+strings.Join(values, ",")+")"] = labels

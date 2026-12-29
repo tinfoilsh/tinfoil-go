@@ -136,8 +136,9 @@ type VerificationAttempt = gateway.VerificationAttempt
 // request that the client sets no cache secret in keeps a caller's own
 // X-Tinfoil-Cache-Hints header in place of the client's. The
 // gateway's answers say which of the hashes route a request to which
-// replicas, and the client keeps those routing rules: it seals a request
-// that a rule covers to one of the rule's replicas without asking the
+// replicas, and may say for how long, and the client keeps those routing
+// rules: while a rule holds, it seals a request
+// that the rule covers to one of the rule's replicas without asking the
 // gateway.
 //
 // When the gateway refuses to select a replica for a request, for example
