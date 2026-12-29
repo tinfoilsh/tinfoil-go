@@ -492,8 +492,8 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
-	// The request is in flight to r, until its response ends when it has
-	// one, and until it fails otherwise.
+	// The request is in flight to r, until its response ends or its caller
+	// gives it up when it has one, and until it fails otherwise.
 	answered := false
 	defer func() {
 		if !answered {
@@ -524,7 +524,7 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 			t.keepRule(c, r, resp.Header)
 			answered = true
-			t.flights.land(resp, r)
+			t.flights.land(req.Context(), resp, r)
 			return resp, nil
 		}
 		// A caller's catalog has no rules: the redirect is for the requests

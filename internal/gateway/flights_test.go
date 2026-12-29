@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -75,6 +76,37 @@ func (g *routedGateway) openFor(t *testing.T, model, hints string) (*http.Respon
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return resp, g.sent[len(g.sent)-1]
+}
+
+// watchedContext is a context that counts the functions that wait for its
+// end, as context.AfterFunc makes one wait. It ends when the context that it
+// is made of ends.
+type watchedContext struct {
+	context.Context
+	done    chan struct{}
+	waiting atomic.Int32
+}
+
+func watched(ctx context.Context) *watchedContext {
+	c := &watchedContext{Context: ctx, done: make(chan struct{})}
+	context.AfterFunc(ctx, func() { close(c.done) })
+	return c
+}
+
+// Done returns a channel of the context's own, so that the context package
+// registers what waits for the context's end through AfterFunc.
+func (c *watchedContext) Done() <-chan struct{} { return c.done }
+
+func (c *watchedContext) AfterFunc(f func()) func() bool {
+	c.waiting.Add(1)
+	stop := context.AfterFunc(c.Context, f)
+	return func() bool {
+		stopped := stop()
+		if stopped {
+			c.waiting.Add(-1)
+		}
+		return stopped
+	}
 }
 
 // through makes each request that g sends to a replica go through send
@@ -276,6 +308,41 @@ func TestARequestThatHasEndedIsNoLongerInFlight(t *testing.T) {
 		_, err = io.ReadAll(resp.Body)
 		require.ErrorIs(t, err, context.Canceled)
 		require.Equal(t, resting(), inFlight(g.Transport))
+	})
+
+	t.Run("a request that its caller gives up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			g := newRoutedGateway("first").preload()
+			g.reply = answering(strings.NewReader("answer"))
+			send := func(ctx context.Context) *http.Response {
+				req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://gateway.example/v1/files", nil)
+				require.NoError(t, err)
+				req.Header.Set(modelHeader, sealTestModel)
+				resp, err := g.RoundTrip(req)
+				require.NoError(t, err)
+				return resp
+			}
+
+			ctx, cancel := context.WithCancel(t.Context())
+			resp := send(ctx)
+			require.Equal(t, resting("first"), inFlight(g.Transport))
+			cancel()
+			synctest.Wait()
+			require.Equal(t, resting(), inFlight(g.Transport), "the request is in flight no longer, though nothing read or closed its response")
+			resp.Body.Close()
+			require.Equal(t, resting(), inFlight(g.Transport), "and closing the response then ends no other request")
+
+			ctx, cancel = context.WithCancel(t.Context())
+			request := watched(ctx)
+			resp = send(request)
+			require.EqualValues(t, 1, request.waiting.Load(), "the count waits for the end of the request's context")
+			resp.Body.Close()
+			require.Zero(t, request.waiting.Load(), "until the response has ended")
+			require.Equal(t, resting(), inFlight(g.Transport))
+			cancel()
+			synctest.Wait()
+			require.Equal(t, resting(), inFlight(g.Transport), "the end of the context then ends no other request")
+		})
 	})
 
 	t.Run("a seal redirect", func(t *testing.T) {

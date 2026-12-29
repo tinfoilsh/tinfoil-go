@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"context"
 	"io"
 	"math/rand/v2"
 	"net/http"
@@ -15,7 +16,8 @@ const busyInFlight = 2
 
 // flights counts, for each replica, the requests of a Transport that are in
 // flight to it: a request from when the replica is chosen for it until its
-// response has ended or it has failed there. Its zero value counts none.
+// response has ended, it has failed there, or its caller has given it up.
+// Its zero value counts none.
 type flights struct {
 	mu sync.Mutex
 	// counts has the requests in flight to each replica by its host: a
@@ -67,13 +69,21 @@ func (f *flights) take(replicas []replica, idle bool) (replica, bool) {
 
 // land ends the count of a request in flight to r when resp, its response,
 // has ended: when its body has been read to its end or to an error, or is
-// closed, and at once when it has no body.
-func (f *flights) land(resp *http.Response, r replica) {
+// closed, and at once when it has no body. It ends the count as well when
+// ctx, the request's context, ends before that: the caller has then given
+// the request up, and may never close the body. The count ends once.
+func (f *flights) land(ctx context.Context, resp *http.Response, r replica) {
 	if resp.Body == nil || resp.Body == http.NoBody {
 		f.end(r)
 		return
 	}
-	resp.Body = &flightBody{ReadCloser: resp.Body, end: sync.OnceFunc(func() { f.end(r) })}
+	end := sync.OnceFunc(func() { f.end(r) })
+	stop := context.AfterFunc(ctx, end)
+	resp.Body = &flightBody{ReadCloser: resp.Body, end: func() {
+		// Nothing waits for the context once the response has ended.
+		stop()
+		end()
+	}}
 }
 
 // flightBody is the body of the response to a request in flight. It calls
