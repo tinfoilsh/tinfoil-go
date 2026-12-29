@@ -182,7 +182,7 @@ func NewTransport(c Config) (*Transport, error) {
 	}
 	// The gateway relays attestation under its own URL.
 	relay := func(ctx context.Context, host string, nonce []byte) ([]byte, error) {
-		return fetch.Relayed(ctx, c.BaseURL, host, nonce)
+		return fetch.RelayedByGateway(ctx, c.BaseURL, host, nonce)
 	}
 	t := &Transport{
 		policy: policy,
