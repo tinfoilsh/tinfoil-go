@@ -63,13 +63,13 @@ func BenchmarkPrepare(b *testing.B) {
 func BenchmarkRememberedReplica(b *testing.B) {
 	g := newRoutedGateway("first")
 	c := caller{model: sealTestModel, hints: "v=1; p=aa; u=bb; n=100"}
-	if _, _, err := g.candidate(context.Background(), c); err != nil {
+	if _, _, _, err := g.candidate(context.Background(), c); err != nil {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
 	b.RunParallel(func(pb *testing.PB) {
 		for pb.Next() {
-			if _, _, err := g.candidate(context.Background(), c); err != nil {
+			if _, _, _, err := g.candidate(context.Background(), c); err != nil {
 				b.Error(err)
 				return
 			}

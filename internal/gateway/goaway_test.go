@@ -168,7 +168,7 @@ func (g *drainingGateway) client() *Transport {
 	return &Transport{
 		policy: sealTestPolicy,
 		secret: hintsTestSecret,
-		ask: func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (string, CatalogEntry, []byte, error) {
+		ask: func(ctx context.Context, c caller, nonce []byte, exclude, verified []string) (selection, error) {
 			return fetchReplica(ctx, g.URL, c, nonce, exclude, verified)
 		},
 		build: func(r replica) (*verifiedReplicaTransport, error) {

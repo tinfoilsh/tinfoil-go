@@ -32,7 +32,7 @@ func TestTheReplicaUsedLeastRecentlyIsGivenUp(t *testing.T) {
 		rt.transport = closeRecorder{rt.transport, func() { closed = append(closed, r.host) }}
 		return rt, err
 	}
-	hints := func(i int) string { return "conversation " + strconv.Itoa(i) }
+	hints := func(i int) string { return "c=conversation " + strconv.Itoa(i) }
 	for i, label := range labels {
 		require.Equal(t, label, g.request(t, "", hints(i)))
 	}

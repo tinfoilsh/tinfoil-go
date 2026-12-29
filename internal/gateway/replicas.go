@@ -9,9 +9,6 @@ const (
 	// maxReplicas is how many replicas a Transport keeps, each with its
 	// transport, its verification and its connections.
 	maxReplicas = 256
-	// maxRemembered is how many requests a Transport remembers the replica
-	// of, each by its model and its cache hints.
-	maxRemembered = 1024
 )
 
 // table holds values by key up to a bound, past which it drops the entry
@@ -67,6 +64,23 @@ func (t *table[K, V]) put(key K, value V, bound int, keep bool) (V, *entry[K, V]
 	last := t.used.Remove(t.used.Back()).(entry[K, V])
 	delete(t.index, last.key)
 	return value, &last
+}
+
+// change replaces the value that the table holds for key by what f makes of
+// it, or drops key when f reports that nothing is left to hold.
+func (t *table[K, V]) change(key K, f func(V) (V, bool)) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	e, ok := t.index[key]
+	if !ok {
+		return
+	}
+	if value, keep := f(e.Value.(entry[K, V]).value); keep {
+		e.Value = entry[K, V]{key, value}
+		return
+	}
+	t.used.Remove(e)
+	delete(t.index, key)
 }
 
 // drop removes key from the table.

@@ -1,9 +1,12 @@
 package tinfoil
 
 import (
+	"cmp"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -13,6 +16,7 @@ import (
 	"sync"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -459,6 +463,199 @@ func TestLiveVerificationCheck(t *testing.T) {
 			require.Nil(t, replica.LastAttempt.Report, "no rejected replica is kept")
 			require.Nil(t, replica.Current)
 			require.ErrorIs(t, replica.LastAttempt.Err, rejection)
+		}
+	})
+}
+
+const (
+	// The variables that TestLiveGatewayRequests reads beside its gate and
+	// the API key: the model of its chat completions, which is
+	// liveGatewayDefaultModel when the variable is not set, and the model of
+	// its embeddings request.
+	liveGatewayModelEnvVar           = "TINFOIL_GATEWAY_MODEL"
+	liveGatewayEmbeddingsModelEnvVar = "TINFOIL_GATEWAY_EMBEDDINGS_MODEL"
+	liveGatewayDefaultModel          = "gpt-oss-120b"
+	// liveGatewaySystemBytes is the size of the system prompt that the
+	// test's conversations share: a prefix that a replica caches and that a
+	// gateway places requests by.
+	liveGatewaySystemBytes = 6 << 10
+	// liveGatewayBurst is how many conversations the test starts at once.
+	liveGatewayBurst = 8
+	// liveGatewayTimeout bounds all of the test's requests together.
+	liveGatewayTimeout = 5 * time.Minute
+)
+
+// TestLiveGatewayRequests sends sealed requests through Tinfoil's gateway as
+// a gateway client does by default: the gateway picks each request's replica,
+// and the client keeps the routing rule of its answer. It runs only when a
+// person turns it on, since live CI does not set its gate:
+//
+//	RUN_TINFOIL_GATEWAY_INTEGRATION=true TINFOIL_API_KEY=<key> \
+//	  go test -run '^TestLiveGatewayRequests$' -v .
+//
+// TINFOIL_GATEWAY_MODEL names the model of the chat completions, gpt-oss-120b
+// by default, and TINFOIL_GATEWAY_EMBEDDINGS_MODEL the model of an embeddings
+// request, which is sent only when the variable is set.
+func TestLiveGatewayRequests(t *testing.T) {
+	testutil.RequireLiveGateway(t, "TINFOIL_API_KEY")
+	model := cmp.Or(os.Getenv(liveGatewayModelEnvVar), liveGatewayDefaultModel)
+	// A secret of this run alone: no earlier run filled the prompt cache
+	// that its requests read.
+	gw, err := NewGatewayHTTPClient(&GatewayOptions{UserCacheSecret: rand.Text()})
+	require.NoError(t, err)
+	oc, err := NewOpenAIClient(gw, option.WithAPIKey(os.Getenv("TINFOIL_API_KEY")), option.WithMaxRetries(0))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(t.Context(), liveGatewayTimeout)
+	defer cancel()
+
+	// A gateway client sends every request to its gateway over
+	// http.DefaultTransport. sent has the path of each one, and the label of
+	// the replica that it is sealed to, which a request for a replica has
+	// none of.
+	type gatewayRequest struct{ path, seal string }
+	base, err := url.Parse(gw.BaseURL())
+	require.NoError(t, err)
+	chatPath := base.JoinPath("v1", "chat", "completions").Path
+	var mu sync.Mutex
+	var sent []gatewayRequest
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	http.DefaultTransport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == base.Host {
+			mu.Lock()
+			sent = append(sent, gatewayRequest{req.URL.Path, req.Header.Get("X-Tinfoil-Seal")})
+			mu.Unlock()
+		}
+		return original.RoundTrip(req)
+	})
+	// since returns the requests that the gateway was sent after the first n.
+	since := func(n int) []gatewayRequest {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent[n:])
+	}
+	// verified returns the labels of the replicas that the client holds a
+	// valid verification of.
+	verified := func() []string {
+		var labels []string
+		for _, replica := range gw.Replicas() {
+			if replica.Current != nil {
+				labels = append(labels, replica.Host)
+			}
+		}
+		return labels
+	}
+	// ask sends messages as a chat completion, and returns the answer with
+	// the status of its response.
+	ask := func(messages ...openai.ChatCompletionMessageParamUnion) (*openai.ChatCompletion, int, error) {
+		var response *http.Response
+		completion, err := oc.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{Model: model, Messages: messages}, option.WithResponseInto(&response))
+		if err != nil {
+			return nil, 0, err
+		}
+		return completion, response.StatusCode, nil
+	}
+	const instruction = "Answer every message with the single word ready, whatever it asks. "
+	system := openai.SystemMessage(strings.Repeat(instruction, liveGatewaySystemBytes/len(instruction)+1)[:liveGatewaySystemBytes])
+	question := openai.UserMessage("Is this a test?")
+
+	// The answer of the first turn, and the label of the replica that the
+	// turn was sealed to.
+	var first *openai.ChatCompletion
+	var replica string
+	t.Run("a first turn is answered by a replica that the gateway picks", func(t *testing.T) {
+		completion, status, err := ask(system, question)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+		require.NotEmpty(t, completion.Choices, "the answer has a choice")
+		require.NotEmpty(t, completion.Choices[0].Message.Content, "whose message has content")
+		requests := since(0)
+		require.NotEmpty(t, requests, "the client's requests go to the gateway")
+		require.Contains(t, requests[0].path, "replica-attestation", "the first of which asks it for a replica")
+		sealed := requests[len(requests)-1]
+		require.Equal(t, chatPath, sealed.path, "and the last of which is the chat completion")
+		require.Contains(t, verified(), sealed.seal, "sealed to a replica that it verified")
+		first, replica = completion, sealed.seal
+	})
+
+	t.Run("a second turn stays on the replica of the first and reads its cache", func(t *testing.T) {
+		require.NotNil(t, first, "the first turn was answered")
+		before := len(since(0))
+		completion, status, err := ask(system, question, openai.AssistantMessage(first.Choices[0].Message.Content), openai.UserMessage("And is this one?"))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, []gatewayRequest{{chatPath, replica}}, since(before), "the gateway is sent the request alone, sealed to the replica of the first turn: the client asks for no replica, and nothing moves the request")
+		require.Contains(t, verified(), replica, "which the client still holds a valid verification of")
+		require.Positive(t, completion.Usage.PromptTokensDetails.CachedTokens, "the replica computes the prompt of the first turn only once")
+	})
+
+	t.Run("a streamed completion yields content and ends", func(t *testing.T) {
+		stream := oc.Chat.Completions.NewStreaming(ctx, openai.ChatCompletionNewParams{Model: model, Messages: []openai.ChatCompletionMessageParamUnion{system, question}})
+		defer stream.Close()
+		acc := openai.ChatCompletionAccumulator{}
+		chunks := 0
+		for stream.Next() {
+			chunk := stream.Current()
+			acc.AddChunk(chunk)
+			if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+				chunks++
+			}
+		}
+		if err := stream.Err(); err != nil {
+			// openai-go emits a JSON error for an empty SSE event before [DONE].
+			var syntaxErr *json.SyntaxError
+			require.ErrorAs(t, err, &syntaxErr)
+			require.Zero(t, syntaxErr.Offset, "only tolerate an empty SSE event")
+			require.EqualError(t, err, "unexpected end of JSON input")
+		}
+		require.Positive(t, chunks, "the stream has a chunk with content")
+		require.NotEmpty(t, acc.Choices)
+		require.NotEmpty(t, acc.Choices[0].FinishReason, "and a last chunk, which says why the answer ended")
+	})
+
+	t.Run("an embeddings request, which the client sets nothing in, is served", func(t *testing.T) {
+		embeddingsModel := os.Getenv(liveGatewayEmbeddingsModelEnvVar)
+		if embeddingsModel == "" {
+			t.Skipf("set %s to send an embeddings request", liveGatewayEmbeddingsModelEnvVar)
+		}
+		var response *http.Response
+		embeddings, err := oc.Embeddings.New(ctx, openai.EmbeddingNewParams{
+			Model: embeddingsModel,
+			Input: openai.EmbeddingNewParamsInputUnion{OfString: openai.String("Is this a test?")},
+		}, option.WithResponseInto(&response))
+		require.NoError(t, err)
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		require.Len(t, embeddings.Data, 1, "one vector for the one input")
+		require.NotEmpty(t, embeddings.Data[0].Embedding)
+	})
+
+	t.Run("first turns of conversations that start at once are all answered", func(t *testing.T) {
+		before := len(since(0))
+		type answer struct {
+			completion *openai.ChatCompletion
+			status     int
+			err        error
+		}
+		answers := make([]answer, liveGatewayBurst)
+		var wg sync.WaitGroup
+		for i := range answers {
+			wg.Go(func() {
+				completion, status, err := ask(system, openai.UserMessage(fmt.Sprintf("This is conversation %d. Is this a test?", i)))
+				answers[i] = answer{completion, status, err}
+			})
+		}
+		wg.Wait()
+		for i, answer := range answers {
+			require.NoError(t, answer.err, "conversation %d", i)
+			require.Equal(t, http.StatusOK, answer.status, "conversation %d", i)
+			require.NotEmpty(t, answer.completion.Choices, "conversation %d", i)
+			require.NotEmpty(t, answer.completion.Choices[0].Message.Content, "conversation %d", i)
+		}
+		replicas := verified()
+		for _, request := range since(before) {
+			if request.path == chatPath {
+				require.Contains(t, replicas, request.seal, "every request is sealed to a replica that the client verified")
+			}
 		}
 	})
 }
