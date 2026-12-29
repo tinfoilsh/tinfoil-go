@@ -7,6 +7,12 @@ import (
 	"sync"
 )
 
+// busyInFlight is how many requests in flight make a replica busy: the
+// model router's default cap on the requests in flight above its least
+// loaded replica. A rule with a lifetime whose replicas are all busy is not
+// used for a request, which the gateway then places.
+const busyInFlight = 2
+
 // flights counts, for each replica, the requests of a Transport that are in
 // flight to it: a request from when the replica is chosen for it until its
 // response has ended or it has failed there. Its zero value counts none.
@@ -43,9 +49,11 @@ func (f *flights) end(r replica) {
 
 // take chooses the replica among replicas that holds the fewest requests in
 // flight, or one at random of those that hold equally few, and counts one
-// more request in flight to it. It does both in one step, so that each of
-// the requests that choose at one moment sees the choices before its own.
-func (f *flights) take(replicas []replica) replica {
+// more request in flight to it. With idle, it takes that replica only while
+// it is not busy, and reports whether it took one. It does all of this in
+// one step, so that each of the requests that choose at one moment sees the
+// choices before its own.
+func (f *flights) take(replicas []replica, idle bool) (replica, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	var chosen replica
@@ -63,8 +71,11 @@ func (f *flights) take(replicas []replica) replica {
 			}
 		}
 	}
+	if idle && fewest >= busyInFlight {
+		return replica{}, false
+	}
 	f.add(chosen)
-	return chosen
+	return chosen, true
 }
 
 // land ends the count of a request in flight to r when resp, its response,

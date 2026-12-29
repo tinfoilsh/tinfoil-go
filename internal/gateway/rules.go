@@ -118,9 +118,12 @@ type ruleEntry struct {
 	expires  time.Time
 }
 
+// limited reports whether the entry's rule has a lifetime.
+func (e ruleEntry) limited() bool { return !e.expires.IsZero() }
+
 // expired reports whether the lifetime of the entry's rule is over.
 func (e ruleEntry) expired() bool {
-	return !e.expires.IsZero() && !time.Now().Before(e.expires)
+	return e.limited() && !time.Now().Before(e.expires)
 }
 
 // rules is the table of routing rules that a gateway's answers gave: for
