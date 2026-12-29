@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -60,6 +61,104 @@ func TestAConversationKeepsItsReplicaPastTheLifetimeOfItsRule(t *testing.T) {
 		require.Len(t, g.picks, 1)
 		require.Equal(t, "second", g.request(t, "", other))
 		require.Len(t, g.picks, 2)
+	})
+}
+
+// overlapping sends two requests for sealTestModel with the cache hints
+// through g at one moment: both have reached a replica, and wait there,
+// before either is answered. Each response that is then sent on answers
+// answers one of the requests that wait at a replica, and a request that
+// reaches a replica once answers is closed is answered as g answers. The two
+// requests have ended once wait returns.
+func (g *routedGateway) overlapping(t *testing.T, hints string) (answers chan<- *http.Response, wait func()) {
+	t.Helper()
+	held := make(chan *http.Response)
+	g.through(func(string, *http.Request) (*http.Response, error) { return <-held, nil })
+	var wg sync.WaitGroup
+	for range 2 {
+		wg.Go(func() {
+			req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
+			if err != nil {
+				return
+			}
+			req.Header.Set(modelHeader, sealTestModel)
+			req.Header.Set(hintsHeader, hints)
+			if resp, err := g.RoundTrip(req); err == nil {
+				resp.Body.Close()
+			}
+		})
+	}
+	synctest.Wait()
+	return held, wg.Wait
+}
+
+// A conversation keeps the rule that it has. Of two of its requests that are
+// in flight at one moment, the response to one can state the rule of the
+// conversation, or a seal redirect can move it: the response to the other,
+// which the rule of the prefix sent, then leaves that rule as it is. A rule
+// whose lifetime is over is none, and the replica that served the other
+// request takes its place, without a lifetime.
+func TestAConversationKeepsTheRuleThatItHas(t *testing.T) {
+	const own = "ptskuc(1,2,3,-,-,5)"
+	conversation := hinted("p=1", "t=2", "s=3", "c=5")
+	stating := func(status int, answer http.Header) *http.Response {
+		resp := newResponse(status, "")
+		resp.Header = answer
+		return resp
+	}
+
+	t.Run("a list that a response stated", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			g := newRoutedGateway("first")
+			g.states(t, limitedRule)
+			answers, wait := g.overlapping(t, conversation)
+			answers <- stating(http.StatusNoContent, names("first", "p t s k u c", "second", "third"))
+			synctest.Wait()
+			require.Equal(t, []string{"first", "second", "third"}, held(g.Transport)[own])
+			answers <- stating(http.StatusNoContent, nil)
+			wait()
+			require.Equal(t, map[string][]string{"pts(1,2,3)": {"first"}, own: {"first", "second", "third"}}, held(g.Transport))
+		})
+	})
+
+	t.Run("a replica that a seal redirect named", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			g := newRoutedGateway("first")
+			g.states(t, limitedRule)
+			answers, wait := g.overlapping(t, conversation)
+			answers <- stating(http.StatusPreconditionFailed, names("second", "p t s k u c"))
+			synctest.Wait()
+			require.Equal(t, []string{"second"}, held(g.Transport)[own])
+			// The request that was moved, and the one that was not.
+			for range 2 {
+				answers <- stating(http.StatusNoContent, nil)
+			}
+			wait()
+			require.Equal(t, map[string][]string{"pts(1,2,3)": {"first"}, own: {"second"}}, held(g.Transport))
+		})
+	})
+
+	t.Run("a rule whose lifetime is over", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			const short = "p t s k u c; max-age=60"
+			g := newRoutedGateway("first")
+			g.states(t, limitedRule)
+			answers, wait := g.overlapping(t, conversation)
+			answers <- stating(http.StatusNoContent, names("first", short, "second", "third"))
+			synctest.Wait()
+			require.Equal(t, []string{"first", "second", "third"}, held(g.Transport)[own])
+
+			time.Sleep(time.Minute)
+			answers <- stating(http.StatusNoContent, nil)
+			wait()
+			require.Equal(t, map[string][]string{"pts(1,2,3)": {"first"}, own: {"first"}}, held(g.Transport))
+
+			close(answers)
+			picks := len(g.picks)
+			time.Sleep(2 * maxLifetimeSeconds * time.Second)
+			require.Equal(t, "first", g.request(t, "", conversation), "the replica that took the rule's place has no lifetime")
+			require.Len(t, g.picks, picks)
+		})
 	})
 }
 

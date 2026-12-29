@@ -555,15 +555,17 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // sent by the rule under sent, which covers fewer than all the members, so
 // that it also covers other conversations: r alone is then the replica for
 // the requests with the same value of every member, without a lifetime, and
-// the later turns of the conversation go to it. A rule that covers all the
-// members is the conversation's own already. Nothing is kept with a caller's
-// catalog, which has no rules.
+// the later turns of the conversation go to it. A rule that the transport
+// holds for those requests stays as it is: the gateway's answer to another
+// request of the conversation gave it. A rule that covers all the members is
+// the conversation's own already. Nothing is kept with a caller's catalog,
+// which has no rules.
 func (t *Transport) keepConversation(c caller, r replica, sent ruleKey) {
 	if t.ask == nil || sent.covers == allHints {
 		return
 	}
 	if values := c.values(); values.conversation() {
-		t.rules.store(ruleKeyOf(c.model, allHints, values), []replica{r}, 0)
+		t.rules.offer(ruleKeyOf(c.model, allHints, values), []replica{r})
 	}
 }
 
