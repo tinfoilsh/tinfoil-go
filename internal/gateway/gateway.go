@@ -597,12 +597,11 @@ func listsModels(req *http.Request) bool {
 }
 
 // candidate returns a verified replica for c's request, the replica's
-// transport, and the rule that the request is sent by: the replica of the
-// rule that covers the request that holds the fewest requests in flight, or
-// one at random of those that hold equally few, when that replica verifies,
+// transport, and the rule that the request is sent by: a replica, chosen at
+// random, of the rule that covers the request, when that replica verifies,
 // and otherwise the replica that the gateway picks, whose answer is then
 // kept under the rule that it names. The gateway also picks when the rule
-// has a lifetime and each of its replicas is busy. A replica of a rule that
+// has a lifetime and the replica chosen is busy. A replica of a rule that
 // does not verify is removed from the rule. From a catalog it is the first
 // of the model's hosts that verifies, which the transport then keeps for
 // requests with the same cache hints. The request counts as in flight to the
@@ -643,8 +642,8 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 		if !ok {
 			break
 		}
-		// A rule with a lifetime is for the requests that its replicas are
-		// not too busy for: the gateway places the others.
+		// A rule with a lifetime sends a request to a replica that is not
+		// busy: the gateway places the others.
 		r, ok := t.flights.take(kept.replicas, kept.limited())
 		if !ok {
 			break

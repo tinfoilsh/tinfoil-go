@@ -9,8 +9,8 @@ import (
 
 // busyInFlight is how many requests in flight make a replica busy: the
 // model router's default cap on the requests in flight above its least
-// loaded replica. A rule with a lifetime whose replicas are all busy is not
-// used for a request, which the gateway then places.
+// loaded replica. A rule with a lifetime sends no request to a busy replica:
+// the gateway places that request.
 const busyInFlight = 2
 
 // flights counts, for each replica, the requests of a Transport that are in
@@ -47,31 +47,16 @@ func (f *flights) end(r replica) {
 	delete(f.counts, r)
 }
 
-// take chooses the replica among replicas that holds the fewest requests in
-// flight, or one at random of those that hold equally few, and counts one
-// more request in flight to it. With idle, it takes that replica only while
-// it is not busy, and reports whether it took one. It does all of this in
-// one step, so that each of the requests that choose at one moment sees the
-// choices before its own.
+// take chooses one of replicas at random and counts one more request in
+// flight to it. With idle, it takes that replica only when it is not busy,
+// and reports whether it took it. The choice, the check and the count are
+// one step, so that of the requests that choose a replica at one moment no
+// more go to it than it has room for.
 func (f *flights) take(replicas []replica, idle bool) (replica, bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	var chosen replica
-	fewest, equal := 0, 0
-	for _, r := range replicas {
-		switch held := f.counts[r]; {
-		case equal == 0 || held < fewest:
-			chosen, fewest, equal = r, held, 1
-		case held == fewest:
-			// The nth of the replicas that hold equally few takes the place
-			// of the one chosen once in n times, which leaves each of them
-			// as likely as another.
-			if equal++; rand.IntN(equal) == 0 {
-				chosen = r
-			}
-		}
-	}
-	if idle && fewest >= busyInFlight {
+	chosen := replicas[rand.IntN(len(replicas))]
+	if idle && f.counts[chosen] >= busyInFlight {
 		return replica{}, false
 	}
 	f.add(chosen)

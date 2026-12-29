@@ -67,74 +67,25 @@ func (g *routedGateway) through(send func(label string, req *http.Request) (*htt
 	}
 }
 
-// Among the replicas of a rule, a request goes to the one that holds the
-// fewest of the client's requests in flight, and to one at random of those
-// that hold equally few.
-func TestARequestGoesToTheReplicaWithTheFewestInFlight(t *testing.T) {
+// A request goes to a replica of its rule at random, whatever the replicas
+// hold: one that holds more requests than the others is sent its share.
+func TestARequestGoesToAReplicaOfItsRuleAtRandom(t *testing.T) {
 	g := newRoutedGateway("first")
 	g.states(t, "p t s k u c", "second", "third")
 	empty := hinted("p=1")
+	resp, label := g.open(t, empty)
+	require.Equal(t, "first", label)
 
-	held := map[string]*http.Response{}
-	for range 3 {
-		resp, label := g.open(t, empty)
-		require.NotContains(t, held, label, "a request goes to a replica that holds none before one that holds one")
-		held[label] = resp
-	}
-	require.Equal(t, map[string]int{"first": 1, "second": 1, "third": 1}, inFlight(g.Transport))
-
-	held["second"].Body.Close()
-	for range conversationTurns {
-		require.Equal(t, "second", g.request(t, "", empty), "every request goes to the one replica that holds fewer than the others")
-	}
-
-	held["third"].Body.Close()
 	used := map[string]int{}
 	for range listedRequests {
 		used[g.request(t, "", empty)]++
 	}
-	require.Zero(t, used["first"], "no request goes to the replica that holds more than the others")
-	for _, label := range []string{"second", "third"} {
-		require.GreaterOrEqual(t, used[label], listedShare, "the requests spread over the replicas that hold equally few: %v", used)
+	for _, label := range []string{"first", "second", "third"} {
+		require.GreaterOrEqual(t, used[label], listedShare, "the requests spread over the rule's replicas: %v", used)
 	}
 	require.Len(t, g.picks, 1, "and none of them asks for a replica")
-
-	held["first"].Body.Close()
+	resp.Body.Close()
 	require.Empty(t, inFlight(g.Transport))
-}
-
-// Requests that choose a replica of a rule at one moment spread evenly over
-// the rule's replicas: each counts where it goes before the next chooses.
-func TestRequestsAtOneMomentSpreadEvenly(t *testing.T) {
-	const each = 8
-	g := newRoutedGateway("first")
-	g.states(t, "p t s k u c", "second", "third")
-	empty := hinted("p=1")
-	g.request(t, "", empty)
-
-	responses := make(chan *http.Response, 3*each)
-	var wg sync.WaitGroup
-	for range 3 * each {
-		wg.Go(func() {
-			req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
-			if err != nil {
-				return
-			}
-			req.Header.Set(modelHeader, sealTestModel)
-			req.Header.Set(hintsHeader, empty)
-			if resp, err := g.RoundTrip(req); err == nil {
-				responses <- resp
-			}
-		})
-	}
-	wg.Wait()
-	close(responses)
-	require.Equal(t, map[string]int{"first": each, "second": each, "third": each}, inFlight(g.Transport))
-	for resp := range responses {
-		resp.Body.Close()
-	}
-	require.Empty(t, inFlight(g.Transport))
-	require.Len(t, g.picks, 1)
 }
 
 // A request is in flight to a replica from when the replica is chosen for
@@ -355,14 +306,11 @@ func TestARequestThatHasEndedIsNoLongerInFlight(t *testing.T) {
 			g := newRoutedGateway("first")
 			g.states(t, "p t s k u c", "second")
 			g.broken["second"] = true
-			resp, _ := g.open(t, empty)
-			other, label := g.open(t, empty)
-			require.Equal(t, "first", label)
-			require.Equal(t, 2, g.verifications["second"], "the replica that held no request was chosen first, and verified with its retry")
-			require.Equal(t, map[string]int{"first": 2}, inFlight(g.Transport), "the request is in flight to the replica that it went to alone")
-			resp.Body.Close()
-			other.Body.Close()
-			require.Empty(t, inFlight(g.Transport))
+			for sent := 0; g.verifications["second"] == 0; sent++ {
+				require.Less(t, sent, listedRequests, "no request chose the replica")
+				require.Equal(t, "first", g.request(t, "", empty))
+			}
+			require.Empty(t, inFlight(g.Transport), "the request that chose the replica is in flight to it no longer")
 		})
 	})
 

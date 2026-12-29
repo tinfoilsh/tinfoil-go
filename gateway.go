@@ -139,8 +139,8 @@ type VerificationAttempt = gateway.VerificationAttempt
 // replicas, and may say for how long, and the client keeps those routing
 // rules: while a rule holds, it seals a request
 // that the rule covers to one of the rule's replicas without asking the
-// gateway, unless the rule holds for a time and each of its replicas is busy
-// with the client's requests.
+// gateway, unless the rule holds for a time and that replica is busy with the
+// client's requests.
 //
 // When the gateway refuses to select a replica for a request, for example
 // with 404 for a model that it does not serve or with 503 for one without a

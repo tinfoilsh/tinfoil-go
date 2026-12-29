@@ -8,12 +8,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// A rule with a lifetime is used for a request only while one of its
-// replicas holds fewer than two of the client's requests in flight. A
-// request that finds them all busy asks the gateway as one that no rule
-// covers, and the answer takes the rule's place when it states the rule's
-// members. A replica that a request has left has room again.
-func TestARuleWithALifetimeWhoseReplicasAreBusyAsksTheGateway(t *testing.T) {
+// A rule with a lifetime sends a request to its replica only while that
+// replica holds fewer than two of the client's requests in flight. A request
+// that finds it busy asks the gateway as one that no rule covers, and the
+// answer takes the rule's place when it states the rule's members. A replica
+// that a request has left has room again.
+func TestARuleWithALifetimeWhoseReplicaIsBusyAsksTheGateway(t *testing.T) {
 	g := newRoutedGateway("first", "second")
 	g.states(t, limitedRule)
 	set := hinted("p=1", "t=2", "s=3")
@@ -43,40 +43,60 @@ func TestARuleWithALifetimeWhoseReplicasAreBusyAsksTheGateway(t *testing.T) {
 	require.Empty(t, inFlight(g.Transport))
 }
 
-// A rule with a lifetime and several replicas is used while one of them is
-// not busy: a request goes to that one without asking, however many requests
-// another holds.
-func TestARuleWithALifetimeIsUsedWhileOneOfItsReplicasIsNotBusy(t *testing.T) {
-	g := newRoutedGateway("first", "last")
+// A rule with a lifetime and several replicas sends a request to the replica
+// that it chose when that one is not busy, and asks the gateway when it is,
+// whatever the rule's other replicas hold.
+func TestARuleWithALifetimeAsksForARequestThatChoosesABusyReplica(t *testing.T) {
+	g := newRoutedGateway("first")
+	g.states(t, limitedRule, "second")
+	set := hinted("p=1", "t=2", "s=3")
+	// Requests stay in flight to the first replica until it is busy, and
+	// none to the second.
+	for sent := 0; inFlight(g.Transport)["first"] < busyInFlight; sent++ {
+		require.Less(t, sent, listedRequests, "no request chose the replica")
+		if resp, label := g.open(t, set); label != "first" {
+			resp.Body.Close()
+		}
+	}
+	require.Equal(t, map[string]int{"first": busyInFlight}, inFlight(g.Transport))
+	require.Len(t, g.picks, 1)
+
+	sealed, asked := 0, 0
+	for range listedRequests {
+		picks := len(g.picks)
+		label := g.request(t, "", set)
+		if len(g.picks) == picks {
+			require.Equal(t, "second", label, "a request that goes by the rule goes to the replica that is not busy")
+			sealed++
+			continue
+		}
+		require.Equal(t, "first", label, "a request that chose the busy replica goes where the gateway picks")
+		asked++
+	}
+	require.GreaterOrEqual(t, sealed, listedShare, "the requests that chose the replica that is not busy ask for none")
+	require.GreaterOrEqual(t, asked, listedShare, "and the others ask, though a replica of the rule is not busy")
+	require.Equal(t, map[string][]string{"pts(1,2,3)": {"first", "second"}}, held(g.Transport))
+	require.Equal(t, map[string]int{"first": busyInFlight}, inFlight(g.Transport), "a request that asked stays in flight to no replica")
+}
+
+// A request that a rule did not send to its busy replica goes there when the
+// gateway picks that replica for it, and is in flight to it as any request
+// that the gateway places.
+func TestARequestThatAsksGoesToTheBusyReplicaThatTheGatewayPicks(t *testing.T) {
+	g := newRoutedGateway("first")
 	g.states(t, limitedRule)
 	set := hinted("p=1", "t=2", "s=3")
-	served := 0
-	g.reply = func(label string) *http.Response {
-		// The response to the request that makes the replica busy lists
-		// another replica of the rule.
-		if served++; served < busyInFlight {
-			return nil
-		}
-		resp := newResponse(http.StatusNoContent, "")
-		resp.Header = names(label, limitedRule, "second")
-		return resp
-	}
 	for range busyInFlight {
-		_, label := g.open(t, set)
-		require.Equal(t, "first", label)
+		g.open(t, set)
 	}
-	g.reply = nil
-	require.Equal(t, map[string][]string{"pts(1,2,3)": {"first", "second"}}, held(g.Transport))
+	require.Len(t, g.picks, 1)
 
-	for range busyInFlight {
-		_, label := g.open(t, set)
-		require.Equal(t, "second", label, "a request goes to the replica of the rule that is not busy")
-	}
-	require.Len(t, g.picks, 1, "without asking")
-
-	_, label := g.open(t, set)
-	require.Equal(t, "last", label, "and asks once every replica of the rule is busy")
-	require.Len(t, g.picks, 2)
+	resp, label := g.open(t, set)
+	require.Equal(t, "first", label)
+	require.Len(t, g.picks, 2, "the request asked for a replica")
+	require.Equal(t, map[string]int{"first": busyInFlight + 1}, inFlight(g.Transport), "and is in flight to the one that the gateway picked")
+	resp.Body.Close()
+	require.Equal(t, map[string]int{"first": busyInFlight}, inFlight(g.Transport))
 }
 
 // A rule without a lifetime is used whatever its replicas hold: the rule of
