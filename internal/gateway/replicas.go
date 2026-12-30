@@ -44,12 +44,19 @@ func (t *table[K, V]) load(key K) (value V, ok bool) {
 // holds more than bound entries drops the one used least recently, and
 // returns it.
 func (t *table[K, V]) put(key K, value V, bound int, keep bool) (V, *entry[K, V]) {
+	return t.putUnless(key, value, bound, func(V) bool { return keep })
+}
+
+// putUnless is put that keeps the value that the table already holds for key
+// when keep accepts that value, and holds value in its place when it does
+// not. It asks keep and holds the value in one step, under the table's lock.
+func (t *table[K, V]) putUnless(key K, value V, bound int, keep func(V) bool) (V, *entry[K, V]) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if e, ok := t.index[key]; ok {
 		t.used.MoveToFront(e)
-		if keep {
-			return e.Value.(entry[K, V]).value, nil
+		if held := e.Value.(entry[K, V]).value; keep(held) {
+			return held, nil
 		}
 		e.Value = entry[K, V]{key, value}
 		return value, nil

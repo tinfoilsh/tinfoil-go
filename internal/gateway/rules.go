@@ -155,36 +155,30 @@ func (r *rules) find(model string, values hintValues) (ruleKey, ruleEntry, bool)
 			return key, kept, true
 		}
 		// An answer may have replaced the rule since it was loaded.
-		r.expire(key)
+		r.entries.change(key, func(kept ruleEntry) (ruleEntry, bool) { return kept, !kept.expired() })
 	}
 	return ruleKey{}, ruleEntry{}, false
-}
-
-// expire removes the rule under key from the table when its lifetime is
-// over.
-func (r *rules) expire(key ruleKey) {
-	r.entries.change(key, func(kept ruleEntry) (ruleEntry, bool) { return kept, !kept.expired() })
 }
 
 // store holds replicas, up to maxReplicas of them, as the replicas of the
 // rule under key, in place of the ones that it had. The rule holds for
 // lifetime from now on, or until it is replaced when lifetime is zero.
 func (r *rules) store(key ruleKey, replicas []replica, lifetime time.Duration) {
-	r.put(key, replicas, lifetime, false)
+	r.put(key, replicas, lifetime, func(ruleEntry) bool { return false })
 }
 
 // offer holds replicas as the replicas of the rule under key, without a
 // lifetime, unless the table holds that rule: a rule that is there stays as
 // it is, with its replicas and its lifetime. A rule whose lifetime is over
-// is not there.
+// is not there. Whether the rule is there is decided in the step that holds
+// the replicas.
 func (r *rules) offer(key ruleKey, replicas []replica) {
-	r.expire(key)
-	r.put(key, replicas, 0, true)
+	r.put(key, replicas, 0, func(held ruleEntry) bool { return !held.expired() })
 }
 
-// put holds replicas as store does, or with keep leaves the rule that the
-// table holds under key as it is.
-func (r *rules) put(key ruleKey, replicas []replica, lifetime time.Duration, keep bool) {
+// put holds replicas as store does, unless the table holds a rule under key
+// that keep accepts, which then stays as it is.
+func (r *rules) put(key ruleKey, replicas []replica, lifetime time.Duration, keep func(ruleEntry) bool) {
 	// The values are parts of a request's header, which the table must not
 	// keep whole.
 	for member, value := range key.values {
@@ -195,7 +189,7 @@ func (r *rules) put(key ruleKey, replicas []replica, lifetime time.Duration, kee
 		kept.expires = time.Now().Add(lifetime)
 	}
 	r.held.Or(1 << key.covers)
-	r.entries.put(key, kept, maxRules, keep)
+	r.entries.putUnless(key, kept, maxRules, keep)
 }
 
 // correct stores a gateway's answer to a request that was sent by the rule
