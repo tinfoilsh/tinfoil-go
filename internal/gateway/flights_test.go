@@ -64,7 +64,6 @@ func (g *routedGateway) open(t *testing.T, hints string) (*http.Response, string
 	return g.openFor(t, sealTestModel, hints)
 }
 
-// openFor is open for a request for model.
 func (g *routedGateway) openFor(t *testing.T, model, hints string) (*http.Response, string) {
 	t.Helper()
 	req, err := http.NewRequest(http.MethodGet, "https://gateway.example/v1/files", nil)
