@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strconv"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -83,4 +85,50 @@ func TestTheReplicasOfACatalogAreBoundedToo(t *testing.T) {
 	request("r0")
 	require.Equal(t, 2, verifications["r0"], "the replica used least recently was given up, and is verified again")
 	require.Len(t, seal.enclaves.all(), maxReplicas)
+}
+
+// A table decides whether the value that it holds for a key stays, and holds
+// the new value when it does not, in one step under its lock. So a rule that
+// was there when its caller looked, and whose lifetime is over when the
+// table decides, is replaced, and no rule whose lifetime is over is kept.
+func TestATableKeepsOrReplacesAValueInOneStep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const bound = 2
+		var kept table[string, ruleEntry]
+		listed := ruleEntry{replicas: []replica{{host: "first"}, {host: "second"}}, expires: time.Now().Add(time.Minute)}
+		own := ruleEntry{replicas: []replica{{host: "third"}}}
+		decisions := 0
+		there := func(held ruleEntry) bool {
+			decisions++
+			require.False(t, kept.mu.TryLock(), "the table decides under its lock")
+			return !held.expired()
+		}
+
+		value, dropped := kept.putUnless("conversation", listed, bound, there)
+		require.Equal(t, listed, value)
+		require.Nil(t, dropped)
+		require.Zero(t, decisions, "a key without a value leaves nothing to decide")
+		kept.put("other", own, bound, false)
+
+		time.Sleep(time.Minute - time.Second)
+		value, dropped = kept.putUnless("conversation", own, bound, there)
+		require.Equal(t, listed, value, "a rule that is there stays as it is")
+		require.Nil(t, dropped)
+		require.Equal(t, 1, decisions)
+		require.Equal(t, []entry[string, ruleEntry]{{"conversation", listed}, {"other", own}}, kept.all(), "and counts as used")
+
+		seen, _ := kept.load("conversation")
+		require.False(t, seen.expired(), "the rule is there when its caller looks")
+		time.Sleep(time.Second)
+		value, dropped = kept.putUnless("conversation", own, bound, there)
+		require.Equal(t, own, value, "and is replaced when its lifetime is over as the table decides")
+		require.Nil(t, dropped)
+		require.Equal(t, 2, decisions)
+		require.Equal(t, []entry[string, ruleEntry]{{"conversation", own}, {"other", own}}, kept.all())
+
+		value, dropped = kept.putUnless("one more", listed, bound, there)
+		require.Equal(t, listed, value)
+		require.Equal(t, &entry[string, ruleEntry]{"other", own}, dropped, "a new key takes the place of the one used least recently")
+		require.Equal(t, 2, decisions)
+	})
 }

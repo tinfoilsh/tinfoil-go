@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tinfoilsh/tinfoil-go/internal/cachesecret"
 	"github.com/tinfoilsh/tinfoil-go/internal/enclave"
@@ -230,6 +231,7 @@ type Transport struct {
 	secret   string
 	enclaves table[replica, *verifiedReplicaTransport]
 	rules    rules
+	flights  flights
 }
 
 // enclave returns r's transport, which counts as a use of r. It builds the
@@ -364,6 +366,8 @@ func (t *Transport) verifyModel(ctx context.Context, model string, force bool) (
 				}
 				return nil, err
 			}
+			// No request goes to the replica.
+			t.flights.end(r)
 			if !force {
 				return rt.ensureVerified(ctx)
 			}
@@ -488,6 +492,14 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		return nil, err
 	}
+	// The request is in flight to r, until its response ends or its caller
+	// gives it up when it has one, and until it fails otherwise.
+	answered := false
+	defer func() {
+		if !answered {
+			t.flights.end(r)
+		}
+	}()
 	hasBody := req.Body != nil && req.Body != http.NoBody
 	replayable := !hasBody || req.GetBody != nil
 	for redirects := 0; ; redirects++ {
@@ -505,27 +517,55 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 			return nil, err
 		}
 		routed := resp.Header.Get(sealHeader)
-		if resp.StatusCode != http.StatusPreconditionFailed || routed == "" || routed == r.host || !replayable {
+		redirect := resp.StatusCode == http.StatusPreconditionFailed && routed != "" && routed != r.host
+		if !redirect || !replayable {
+			if !redirect {
+				t.keepConversation(c, r, rule)
+			}
 			t.keepRule(c, r, resp.Header)
+			answered = true
+			t.flights.land(req.Context(), resp, r)
 			return resp, nil
 		}
 		// A caller's catalog has no rules: the redirect is for the requests
 		// with the same value of every member.
-		covers, also := allHints, []string(nil)
+		covers, also, lifetime := allHints, []string(nil), time.Duration(0)
 		if t.ask != nil {
-			covers, also, _ = sealRule(resp.Header)
+			covers, also, lifetime, _ = sealRule(resp.Header)
 		}
 		resp.Body.Close()
 		if redirects == maxSealRedirects {
 			return nil, errs.Network(fmt.Errorf("gateway kept routing away from the enclave the request was sealed to (last: %s)", routed))
 		}
+		// The request is in flight to the replica that the gateway names.
+		t.flights.end(r)
 		r.host = routed
+		t.flights.begin(r)
 		if rt, _, err = t.verified(req.Context(), r); err != nil {
 			return nil, fmt.Errorf("following gateway route to enclave %s: %w", routed, err)
 		}
 		corrected := ruleKeyOf(c.model, covers, c.values())
-		t.rules.correct(rule, corrected, ruleReplicas(r, also))
+		t.rules.correct(rule, corrected, ruleReplicas(r, also), lifetime)
 		rule = corrected
+	}
+}
+
+// keepConversation keeps the conversation of c's request on r, the replica
+// that served the request, when the request names a conversation and was
+// sent by the rule under sent, which covers fewer than all the members, so
+// that it also covers other conversations: r alone is then the replica for
+// the requests with the same value of every member, without a lifetime, and
+// the later turns of the conversation go to it. A rule that the transport
+// holds for those requests stays as it is: the gateway's answer to another
+// request of the conversation gave it. A rule that covers all the members is
+// the conversation's own already. Nothing is kept with a caller's catalog,
+// which has no rules.
+func (t *Transport) keepConversation(c caller, r replica, sent ruleKey) {
+	if t.ask == nil || sent.covers == allHints {
+		return
+	}
+	if values := c.values(); values.conversation() {
+		t.rules.offer(ruleKeyOf(c.model, allHints, values), []replica{r})
 	}
 }
 
@@ -533,10 +573,11 @@ func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 // headers of its response to c's request, which it served from r, the
 // replica that the request was sealed to: the rule's replicas are then r
 // and the ones that the response lists, in place of the ones that the rule
-// had. Nothing is kept with a caller's catalog, which has no rules, or of a
-// response that names no replica, that names another one than r, or whose
-// rule or list does not read as one: its request is served, so no replica
-// has to come of it.
+// had, for the lifetime that the response states. Nothing is kept with a
+// caller's catalog, which has no rules, or of a response that names no
+// replica, that names another one than r, or whose rule, lifetime or list
+// does not read as one: its request is served, so no replica has to come of
+// it.
 func (t *Transport) keepRule(c caller, r replica, answer http.Header) {
 	if t.ask == nil {
 		return
@@ -544,8 +585,8 @@ func (t *Transport) keepRule(c caller, r replica, answer http.Header) {
 	if labels := answer.Values(sealHeader); len(labels) != 1 || labels[0] != r.host {
 		return
 	}
-	if covers, also, ok := sealRule(answer); ok {
-		t.rules.store(ruleKeyOf(c.model, covers, c.values()), ruleReplicas(r, also))
+	if covers, also, lifetime, ok := sealRule(answer); ok {
+		t.rules.store(ruleKeyOf(c.model, covers, c.values()), ruleReplicas(r, also), lifetime)
 	}
 }
 
@@ -561,10 +602,12 @@ func listsModels(req *http.Request) bool {
 // transport, and the rule that the request is sent by: a replica, chosen at
 // random, of the rule that covers the request, when that replica verifies,
 // and otherwise the replica that the gateway picks, whose answer is then
-// kept under the rule that it names. A replica of a rule that does not
-// verify is removed from the rule. From a catalog it is the first of the
-// model's hosts that verifies, which the transport then keeps for requests
-// with the same cache hints.
+// kept under the rule that it names. The gateway also picks when the rule
+// has a lifetime and the replica chosen is busy. A replica of a rule that
+// does not verify is removed from the rule. From a catalog it is the first
+// of the model's hosts that verifies, which the transport then keeps for
+// requests with the same cache hints. The request counts as in flight to the
+// replica that candidate returns, until the caller ends that.
 func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verifiedReplicaTransport, ruleKey, error) {
 	// No replica serves a request that names no model, and a gateway that is
 	// asked for one answers as for a model that it does not serve.
@@ -584,27 +627,34 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 		rule := ruleKeyOf(c.model, allHints, values)
 		var remembered replica
 		if kept, ok := t.rules.entries.load(rule); ok {
-			remembered = kept[0]
+			remembered = kept.replicas[0]
 		}
 		var rt *verifiedReplicaTransport
 		for _, r.host = range inOrder(hosts, remembered.host) {
 			if rt, _, err = t.verified(ctx, r); err == nil {
-				t.rules.store(rule, []replica{r})
+				t.rules.store(rule, []replica{r}, 0)
+				t.flights.begin(r)
 				break
 			}
 		}
 		return r, rt, rule, err
 	}
 	for {
-		rule, replicas, ok := t.rules.find(c.model, values)
+		rule, kept, ok := t.rules.find(c.model, values)
 		if !ok {
 			break
 		}
-		r := replicas[rand.IntN(len(replicas))]
+		// A rule with a lifetime sends a request to a replica that is not
+		// busy: the gateway places the others.
+		r, ok := t.flights.take(kept.replicas, kept.limited())
+		if !ok {
+			break
+		}
 		rt, _, err := t.verified(ctx, r)
 		if err == nil {
 			return r, rt, rule, nil
 		}
+		t.flights.end(r)
 		if ctx.Err() != nil {
 			return replica{}, nil, ruleKey{}, err
 		}
@@ -615,7 +665,8 @@ func (t *Transport) candidate(ctx context.Context, c caller) (replica, *verified
 		return replica{}, nil, ruleKey{}, err
 	}
 	rule := ruleKeyOf(c.model, answer.covers, values)
-	t.rules.store(rule, ruleReplicas(answer.replica, answer.also))
+	t.rules.store(rule, ruleReplicas(answer.replica, answer.also), answer.lifetime)
+	t.flights.begin(answer.replica)
 	return answer.replica, answer.transport, rule, nil
 }
 
@@ -689,11 +740,13 @@ func (t *Transport) picked(ctx context.Context, c caller) (pickAnswer, error) {
 type pickAnswer struct {
 	replica   replica
 	transport *verifiedReplicaTransport
-	// covers and also are the answer's rule: the members of the cache hints
-	// that it covers and the labels of its further replicas.
-	covers  hintSet
-	also    []string
-	failure error
+	// covers, also and lifetime are the answer's rule: the members of the
+	// cache hints that it covers, the labels of its further replicas, and
+	// for how long it holds, zero for a rule that states no lifetime.
+	covers   hintSet
+	also     []string
+	lifetime time.Duration
+	failure  error
 	// nothing is an answer without a document that selects no replica.
 	nothing bool
 }
@@ -715,7 +768,7 @@ func (t *Transport) pick(ctx context.Context, c caller, nonce []byte, exclude, v
 		return pickAnswer{}, err
 	}
 	r.host = label
-	answer := pickAnswer{replica: r, covers: selected.covers, also: selected.also}
+	answer := pickAnswer{replica: r, covers: selected.covers, also: selected.also, lifetime: selected.lifetime}
 	if doc == nil && len(verified) > 0 {
 		if slices.Contains(verified, label) {
 			if rt, kept := t.enclaves.load(r); kept && rt.currentVerification() != nil {

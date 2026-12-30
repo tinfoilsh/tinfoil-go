@@ -251,7 +251,7 @@ func held(tr *Transport) map[string][]string {
 			}
 		}
 		var labels []string
-		for _, r := range kept.value {
+		for _, r := range kept.value.replicas {
 			labels = append(labels, r.host)
 		}
 		rules[strings.Join(letters, "")+"("+strings.Join(values, ",")+")"] = labels
@@ -271,7 +271,7 @@ func TestARuleOfAPromptPrefixAndItsExceptions(t *testing.T) {
 
 	g.answers(func(string) http.Header { return names("ra", "p t s") }, nil)
 	require.Equal(t, "ra", g.get(t, tr, first))
-	require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}}, held(tr), "the answer is kept under the members that it names")
+	require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}, "ptskuc(1,2,3,-,4,5)": {"ra"}}, held(tr), "the answer is kept under the members that it names")
 
 	require.Equal(t, "ra", g.get(t, tr, second), "another conversation of the same tools and system prompt")
 	require.Equal(t, 1, g.asked(), "is covered by the rule, and asks for no replica")
@@ -283,7 +283,7 @@ func TestARuleOfAPromptPrefixAndItsExceptions(t *testing.T) {
 		return nil
 	})
 	require.Equal(t, "rb", g.get(t, tr, second))
-	require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}, "ptskuc(1,2,3,-,8,9)": {"rb"}}, held(tr), "a redirect that names more members is an exception, and the rule that it is inside stays")
+	require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}, "ptskuc(1,2,3,-,4,5)": {"ra"}, "ptskuc(1,2,3,-,8,9)": {"rb"}}, held(tr), "a redirect that names more members is an exception, and the rule that it is inside stays")
 
 	g.answers(nil, nil)
 	before, _ := g.attempts()
@@ -298,7 +298,7 @@ func TestARuleOfAPromptPrefixAndItsExceptions(t *testing.T) {
 		return nil
 	})
 	require.Equal(t, "rc", g.get(t, tr, first))
-	require.Equal(t, map[string][]string{"pts(1,2,3)": {"rc"}, "ptskuc(1,2,3,-,8,9)": {"rb"}}, held(tr), "a redirect that names the rule's own members replaces its replica, and the exception stays")
+	require.Equal(t, map[string][]string{"pts(1,2,3)": {"rc"}, "ptskuc(1,2,3,-,4,5)": {"rc"}, "ptskuc(1,2,3,-,8,9)": {"rb"}}, held(tr), "a redirect that names the rule's own members replaces its replica, and the exception stays")
 	require.Equal(t, 1, g.asked())
 }
 
@@ -435,11 +435,11 @@ func TestAServedResponseThatStatesNoRuleChangesNothing(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			g := newRulesGateway(t)
 			tr := g.client()
-			conversation := hinted("p=1", "t=2", "s=3", "k=4")
+			request := hinted("p=1", "t=2", "s=3", "u=4")
 			g.answers(func(string) http.Header { return names("ra", "p t s") }, nil)
 			g.states(func(string, string) http.Header { return stated })
-			require.Equal(t, "ra", g.get(t, tr, conversation))
-			require.Equal(t, "ra", g.get(t, tr, conversation))
+			require.Equal(t, "ra", g.get(t, tr, request))
+			require.Equal(t, "ra", g.get(t, tr, request))
 			require.Equal(t, map[string][]string{"pts(1,2,3)": {"ra"}}, held(tr))
 			require.Equal(t, 1, g.asked())
 		})
@@ -554,14 +554,14 @@ func TestTheRuleWithTheEarlierMemberIsUsedFirst(t *testing.T) {
 func TestARedirectRemovesARuleThatItShowsWrong(t *testing.T) {
 	g := newRulesGateway(t)
 	tr := g.client()
-	conversation := hinted("p=1", "t=2", "s=3", "u=4", "c=5")
+	request := hinted("p=1", "t=2", "s=3", "u=4")
 	g.answers(func(string) http.Header { return names("ra", "p t s k u c") }, func(label, _ string) http.Header {
 		if label == "ra" {
 			return names("rb", "p t s")
 		}
 		return nil
 	})
-	require.Equal(t, "rb", g.get(t, tr, conversation))
+	require.Equal(t, "rb", g.get(t, tr, request))
 	require.Equal(t, map[string][]string{"pts(1,2,3)": {"rb"}}, held(tr), "the rule of the answer that the request was first sent by is removed")
 }
 
